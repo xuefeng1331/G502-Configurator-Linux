@@ -674,6 +674,46 @@ fn pointing_at_a_control_only_changes_its_colour() {
 }
 
 #[test]
+fn a_label_waits_until_the_pointer_rests_and_leaves_in_one_piece() {
+    let mut a = app(USUAL);
+    a.wait();
+    let mut now = a.motion.now.get();
+    let mut go = |a: &mut App, ms: u64| {
+        now += Duration::from_millis(ms);
+        let _ = a.update(Message::Frame(now));
+    };
+    let drawn = |a: &App| a.scene.layers[2].len();
+    for b in (0..11).chain((0..11).rev()) {
+        let _ = a.update(Message::Hover(Some(Id::Button(b))));
+        for _ in 0..4 {
+            go(&mut a, 15);
+            assert_eq!(drawn(&a), 0, "passing over {b} draws nothing");
+        }
+    }
+    for b in 0..11 {
+        let _ = a.update(Message::Hover(Some(Id::Button(b))));
+        for _ in 0..60 {
+            go(&mut a, 10);
+            let ops = &a.scene.layers[2];
+            let right = ops.iter().filter_map(|(_, op)| if let draw::Op::Fill(s, _) = op { Some(draw::bounds(s)) } else { None }).map(|r| r.x + r.width).fold(0.0, f32::max);
+            for (_, op) in ops {
+                if let draw::Op::Words(w) = op {
+                    assert!(w.at.x + draw::width(&w.s, w.size, w.font) <= right, "{} sticks out of its plate", w.s);
+                }
+            }
+        }
+        assert!(a.scene.hit(&Id::Tag(b)).is_some() && !a.motion.moving.get());
+        let lines = |a: &App| a.scene.layers[2].iter().filter_map(|(_, op)| if let draw::Op::Line(s, ..) = op { Some(format!("{s:?}")) } else { None }).collect::<Vec<_>>();
+        let whole = lines(&a);
+        let _ = a.update(Message::Hover(None));
+        go(&mut a, 30);
+        assert!(lines(&a) == whole && a.scene.hit(&Id::Tag(b)).is_none(), "it only fades");
+        go(&mut a, 100);
+        assert_eq!(drawn(&a), 0, "and is gone");
+    }
+}
+
+#[test]
 fn without_animations_everything_is_there_at_once() {
     let mut a = with(Settings { animate: false, ..Settings::default() }, USUAL);
     for (id, word) in [(Id::Menu(Menu::Dpi), "25600"), (Id::Menu(Menu::Games), "Add a game"), (Id::Gear, "Highlight"), (Id::Tab(4), "Version")] {

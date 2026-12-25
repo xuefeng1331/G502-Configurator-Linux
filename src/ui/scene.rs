@@ -669,11 +669,21 @@ impl Ui<'_> {
         order.sort_by_key(|&b| (picking && app.sel == Some(b), target(b)));
         for b in order {
             let chosen = picking && app.sel == Some(b);
-            let shown = chosen || target(b) || app.drag.is_some() || ((picking || app.page == Some(1)) && app.set.all_labels);
-            let p = self.m.shown(("label", b), shown, 300);
-            if shown || p > 0.0 {
-                self.label(b, (x, y, f), chosen || (app.drag.is_some() && target(b)), shown, p);
+            // One that's only passed over on the way to another shows nothing.
+            let rests = target(b) && self.m.go(("rest", b), 0.0, 1.0, 140, Ease::Out) >= 1.0;
+            if !target(b) {
+                self.m.forget(("rest", b));
             }
+            let shown = chosen || rests || app.drag.is_some() || ((picking || app.page == Some(1)) && app.set.all_labels);
+            // It draws itself in, but leaves in one piece.
+            self.pen.fade = self.m.slide(("label ink", b), f32::from(shown), if shown { 0 } else { 90 });
+            if self.pen.fade > 0.0 {
+                let p = self.m.go(("label", b), 0.0, 1.0, 300, Ease::Out);
+                self.label(b, (x, y, f), chosen || (app.drag.is_some() && target(b)), shown, p);
+            } else {
+                self.m.forget(("label", b));
+            }
+            self.pen.fade = 1.0;
         }
     }
 

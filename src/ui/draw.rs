@@ -224,8 +224,16 @@ impl Veil {
             }
             Op::Dot(p, ..) if !there(p) => return None,
             Op::Words(mut w) => {
-                let at = along(self.way, w.at);
-                w.color.a *= self.ink * ((self.to - at) / INK).clamp(0.0, 1.0) * ((at - self.from) / INK + 1.0).clamp(0.0, 1.0);
+                // By both its ends, or it would stick out over the edge.
+                let long = width(&w.s, w.size, w.font);
+                let x = w.at.x - match w.side {
+                    Side::Left => 0.0,
+                    Side::Middle => long / 2.0,
+                    Side::Right => long,
+                };
+                let ends = [x, x + long].map(|x| along(self.way, Point::new(x, w.at.y)));
+                let (near, far) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+                w.color.a *= self.ink * ((self.to - far) / INK).clamp(0.0, 1.0) * ((near - self.from) / INK + 1.0).clamp(0.0, 1.0);
                 (w.color.a > 0.003).then_some(Op::Words(w))?
             }
             op => op,
@@ -239,11 +247,13 @@ pub struct Pen {
     pub layer: usize,
     clip: Option<Rectangle>,
     veils: Vec<Veil>,
+    /// How strong everything is that's drawn now.
+    pub fade: f32,
 }
 
 impl Pen {
     pub fn new(size: Size) -> Pen {
-        Pen { scene: Scene { size, ..Scene::default() }, layer: 0, clip: None, veils: Vec::new() }
+        Pen { scene: Scene { size, ..Scene::default() }, layer: 0, clip: None, veils: Vec::new(), fade: 1.0 }
     }
 
     pub fn clipped(&mut self, to: Rectangle, draw: impl FnOnce(&mut Pen)) {
@@ -261,7 +271,12 @@ impl Pen {
     }
 
     fn put(&mut self, op: Op) {
-        if let Some(op) = self.veils.iter().try_fold(op, |op, v| v.over(op)) {
+        if let Some(mut op) = self.veils.iter().try_fold(op, |op, v| v.over(op)) {
+            match &mut op {
+                Op::Fill(_, c) | Op::Line(_, _, c, _) | Op::Dot(_, _, c) | Op::Words(Words { color: c, .. }) => c.a *= self.fade,
+                Op::Slope(.., stops) => stops.iter_mut().for_each(|s| s.1.a *= self.fade),
+                Op::Image(.., a) => *a *= self.fade,
+            }
             self.scene.layers[self.layer].push((self.clip, op));
         }
     }
