@@ -145,6 +145,11 @@ impl Motion {
         self.tracks.borrow_mut().remove(&name(key));
     }
 
+    /// Forgets where the DPI levels from this one on were.
+    pub fn forget_levels(&self, from: usize) {
+        (from..crate::model::MAX_LEVELS).for_each(|i| ["level", "level at"].into_iter().for_each(|k| self.forget((k, i))));
+    }
+
     /// Whether something is all there.
     pub fn there(&self, key: impl Hash) -> bool {
         self.tracks.borrow().get(&name(key)).is_some_and(|t| t.at(self.now.get()) >= 1.0)

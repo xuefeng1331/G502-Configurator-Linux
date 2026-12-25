@@ -21,7 +21,7 @@ use iced::{Color, Element, Event, Fill, Point, Rectangle, Size, Subscription, Ta
 
 use crate::codes::{self, Code};
 use crate::memory::{LightBytes, Memory, light_bytes};
-use crate::model::{Act, DOUBLE, Doc, Fx, Game, Light, MAX_PROFILES, Macro, OFF, Play, RATES, Step, TAP, dpi_from, hsv_of, rgb_of};
+use crate::model::{Act, DOUBLE, Doc, Fx, Game, Light, MAX_PROFILES, Macro, NAME, OFF, Play, RATES, Step, TAP, dpi_from, hsv_of, rgb_of, short};
 use crate::picture::Picture;
 use crate::settings::{Menu, SIZES, Settings, State, VERSION};
 use crate::worker::{self, News, Order, Orders, WHOLE};
@@ -220,8 +220,9 @@ pub struct App {
     pub mac: usize,
     pub step: Option<usize>,
     pub fold: Option<usize>,
-    pub undo: Vec<(Doc, usize)>,
-    pub redo: Vec<(Doc, usize)>,
+    /// With the profile and the macro that were chosen.
+    pub undo: Vec<(Doc, usize, usize)>,
+    pub redo: Vec<(Doc, usize, usize)>,
     pub set: Settings,
     pub search: String,
     pub name: String,
@@ -232,6 +233,8 @@ pub struct App {
     pub drag: Option<(Act, Point)>,
     /// This press already made its undo step.
     changed: bool,
+    /// This press chose its DPI level, so it doesn't open it for typing too.
+    picked: bool,
     pub popup: Option<Popup>,
     /// What's typed so far, for a DPI level or the colour's code.
     pub typing: Option<(Id, String)>,
@@ -350,6 +353,7 @@ impl App {
             press: None,
             drag: None,
             changed: false,
+            picked: false,
             popup: None,
             typing: None,
             page: None,
@@ -470,7 +474,7 @@ impl App {
                 self.search = s;
                 self.scroll.remove(&LIST);
             }
-            Message::Name(s) => self.name = s.chars().take(if matches!(self.popup, Some(Popup::Run(..))) { 400 } else { 24 }).collect(),
+            Message::Name(s) => self.name = short(&s, if matches!(self.popup, Some(Popup::Run(..))) { 400 } else { NAME }),
             Message::Typed(s) => self.typed(&s),
             Message::Named => {
                 self.finish_typing();
@@ -737,7 +741,7 @@ impl App {
     /// Draws at the chosen size, or smaller where the window has no room for it.
     fn rescale(&mut self) {
         let most = (self.window.width / SMALLEST.width).min(self.window.height / SMALLEST.height);
-        self.scale = ((f32::from(self.set.size) / 100.0).min(most) * 100.0 + 0.001).floor().max(40.0) / 100.0;
+        self.scale = ((f32::from(self.set.size) / 100.0).min(most) * 100.0 + 0.001).floor().max(10.0) / 100.0;
     }
 
     fn say(&mut self, what: impl Into<String>) {
@@ -747,7 +751,7 @@ impl App {
 
     /// Changes what's edited, as one undo step for each click or drag.
     fn edit(&mut self, change: impl FnOnce(&mut Doc, usize)) {
-        let before = (self.doc.clone(), self.cur);
+        let before = (self.doc.clone(), self.cur, self.mac);
         change(&mut self.doc, self.cur);
         if self.doc != before.0 {
             if !self.changed || (self.press.is_none() && self.recording.is_none()) {
@@ -774,9 +778,9 @@ impl App {
 
     fn back(&mut self, forward: bool) {
         let (from, to) = if forward { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
-        if let Some((doc, cur)) = from.pop() {
-            to.push((std::mem::replace(&mut self.doc, doc), self.cur));
-            self.cur = cur;
+        if let Some((doc, cur, mac)) = from.pop() {
+            to.push((std::mem::replace(&mut self.doc, doc), self.cur, self.mac));
+            (self.cur, self.mac) = (cur, mac);
             self.popup = None;
             self.typing = None;
             self.dirty = Some(Instant::now());
@@ -820,9 +824,9 @@ impl App {
             return self.show_popup(Popup::Run(button, apps::installed()));
         }
         let runs = matches!(act, Act::Run(..));
-        let undo = self.undo.len();
+        let new = self.doc.profiles[self.cur].binds[bank][b] != act;
         self.edit(|d, p| d.bind(p, bank, b, act));
-        if self.undo.len() != undo {
+        if new {
             self.beat.bound = Some((button, self.hand, self.motion.now.get()));
         }
         if runs { self.needs_background() } else { Task::none() }
@@ -905,6 +909,9 @@ impl App {
         self.relight(|l| l.hsv = hsv);
     }
     fn paint(&mut self, c: [u8; 3]) {
+        if self.zones().iter().all(|&z| rgb_of(self.doc.profiles[self.cur].light[z].hsv) == c) {
+            return;
+        }
         // Grey has no hue and black no strength either, so the board stays where it was.
         self.tint(|old| match hsv_of(c) {
             [_, _, 0.0] => [old[0], old[1], 0.0],
@@ -922,6 +929,10 @@ impl App {
         self.set.open.retain(|&o| o != m && !(on && m.at_bottom() && o.at_bottom()));
         if on {
             self.page = None;
+            // The levels don't come from where they were when it was last open.
+            if m == Menu::Dpi {
+                self.motion.forget_levels(0);
+            }
             self.set.open.push(m);
             self.make_room();
         }
@@ -1013,12 +1024,18 @@ impl App {
         self.level = to;
     }
 
-    fn pressed(&mut self, id: Option<Id>, at: Point) {
-        (self.press, self.hand) = (None, at);
+    fn pressed(&mut self, mut id: Option<Id>, at: Point) {
+        (self.press, self.picked, self.hand) = (None, false, at);
         self.tapped = id.map(|id| (id, at, self.motion.now.get()));
         self.capture = None;
         self.sure &= id == Some(Id::Original);
+        let dpi = |a: &App, i: usize| a.doc.profiles[a.cur].dpi.get(i).copied();
+        let meant = if let Some(Id::Level(i)) = id { dpi(self, i) } else { None };
         self.finish_typing();
+        // What was typed may have moved past the level that's pressed.
+        if meant.is_some() {
+            id = (0..).map_while(|i| dpi(self, i)).position(|v| Some(v) == meant).map(Id::Level);
+        }
         self.focus = None;
         self.changed = false;
         if self.page.is_some() && !self.page_at().contains(at) {
@@ -1048,6 +1065,7 @@ impl App {
             self.level = new.unwrap_or_else(|| near(&self.doc.profiles[self.cur].dpi));
             self.press = Some((Id::Level(self.level), at));
         } else if let Some(Id::Level(i)) = id {
+            self.picked = i != self.level;
             self.level = i;
         } else if let Some(id) = id {
             self.pull(id, at);
@@ -1083,7 +1101,11 @@ impl App {
         (self.over, self.hand) = (over, at);
         let Some((id, from)) = self.press else { return };
         match id {
-            Id::Act(g, i) if self.drag.is_some() || from.distance(at) > 5.0 => self.drag = Some((self.groups()[g].1[i].clone(), at)),
+            Id::Act(g, i) if self.drag.is_some() || from.distance(at) > 5.0 => {
+                // It would slide over the message.
+                self.toast = None;
+                self.drag = Some((self.groups()[g].1[i].clone(), at));
+            }
             Id::Level(_) if from.distance(at) > 2.0 || self.changed => {
                 let (v, i) = (dpi_from(self.along(Id::Rail, at)), self.level);
                 let mut to = i;
@@ -1097,6 +1119,10 @@ impl App {
     fn released(&mut self, over: Option<Id>) -> Task<Message> {
         let press = self.press.take();
         self.over = over;
+        // Pulled away and back again, nothing changed after all.
+        if self.changed && self.undo.last().is_some_and(|u| u.0 == self.doc) {
+            self.undo.pop();
+        }
         if let Some((action, _)) = self.drag.take() {
             if let Some(Id::Button(b) | Id::Tag(b)) = over {
                 return self.bind(Some(b), action);
@@ -1104,8 +1130,8 @@ impl App {
             return Task::none();
         }
         match (press, over) {
-            // A press that moved or added the level isn't a click on it.
-            (Some((Id::Level(_), _)), _) if self.changed => Task::none(),
+            // A press that moved, added or chose the level isn't a click on it.
+            (Some((Id::Level(_), _)), _) if self.changed || self.picked => Task::none(),
             (Some((a, _)), Some(b)) if a == b => self.click(a),
             _ => Task::none(),
         }
@@ -1240,8 +1266,8 @@ impl App {
                 return iced::clipboard::write(App::command());
             }
             Id::Row(i) => return self.pick_row(i),
+            Id::Level(i) if i != self.level => self.level = i,
             Id::Level(i) => {
-                self.level = i;
                 return self.type_in(id, self.doc.profiles[self.cur].dpi[i].to_string());
             }
             Id::Hex => return self.type_in(id, scene::hex_code(rgb_of(self.light().hsv))),

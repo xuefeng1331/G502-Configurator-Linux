@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
-use crate::model::{Act, DOUBLE, DPI_MAX, DPI_MIN, Doc, MAX_LEVELS, Macro, Profile, RATES, step_dpi};
+use crate::model::{Act, DOUBLE, DPI_MAX, DPI_MIN, Doc, MAX_LEVELS, Macro, NAME, Profile, RATES, short, step_dpi};
 
 #[derive(Serialize, Deserialize)]
 struct Setup {
@@ -70,7 +70,7 @@ pub fn read(text: &str, doc: &mut Doc, i: usize) -> Result<usize, String> {
     for l in &mut p.light {
         (l.tenths, l.bright) = (l.tenths.clamp(10, 200), l.bright.clamp(1, 100));
     }
-    p.name = p.name.chars().filter(|c| !c.is_control()).take(24).collect();
+    p.name = short(&p.name, NAME);
     p.slot = doc.profiles[i].slot;
     if p.name.trim().is_empty() {
         p.name = Profile::unnamed(p.slot);

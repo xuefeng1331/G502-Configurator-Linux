@@ -135,6 +135,16 @@ pub struct Macro {
     pub steps: Vec<Step>,
 }
 
+/// The longest name the mouse keeps for a profile, in UTF-16 units: an emoji takes two.
+pub const NAME: usize = 24;
+
+/// As much of a name as fits.
+pub fn short(name: &str, most: usize) -> String {
+    let mut left = most;
+    let fits = |c: &char| left.checked_sub(c.len_utf16()).inspect(|&l| left = l).is_some();
+    name.chars().filter(|c| !c.is_control()).take_while(fits).collect()
+}
+
 /// The mouse has no double click of its own, so it's a macro that's always there.
 pub const DOUBLE: &str = "Double click";
 
@@ -323,7 +333,11 @@ impl Doc {
     }
 
     pub fn free_name(&self, base: &str, taken: impl Fn(&Doc, &str) -> bool) -> String {
-        (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") }).find(|n| !taken(self, n)).unwrap_or_default()
+        let numbered = |n: u32| {
+            let end = format!(" {n}");
+            format!("{}{end}", short(base, NAME - end.len()).trim_end())
+        };
+        (1..).map(|n| if n == 1 { base.to_string() } else { numbered(n) }).find(|n| !taken(self, n)).unwrap_or_default()
     }
 
     /// Takes a profile away; its games go back to the first one.

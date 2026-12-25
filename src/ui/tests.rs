@@ -1,6 +1,8 @@
 use super::*;
 use crate::settings::releases;
 
+mod bots;
+
 fn app(size: Size) -> App {
     with(Settings::default(), size)
 }
@@ -261,6 +263,7 @@ fn a_dpi_level_can_be_typed() {
     let _ = a.update(Message::Named);
     assert_eq!((dpi(&a), a.level, a.undo.len()), (vec![1200, 1650], 1, 1), "snaps to 50 and stays in order");
     a.tap(Id::Level(0));
+    a.tap(Id::Level(0));
     let _ = a.update(Message::Typed("400".into()));
     a.hit_key(Named::Escape, Modifiers::empty());
     assert_eq!((dpi(&a), a.set.open.len()), (vec![1200, 1650], 1), "Esc only leaves the field");
@@ -269,11 +272,140 @@ fn a_dpi_level_can_be_typed() {
     a.tap(Id::Rate(0));
     assert!(dpi(&a) == [1200, 1650] && a.toast.is_some(), "two levels are never the same");
     a.tap(Id::Level(1));
+    a.tap(Id::Level(1));
     let _ = a.update(Message::Typed("99999".into()));
     a.tap(Id::Rate(1));
     assert_eq!(dpi(&a), [1200, 25_600], "clicking elsewhere keeps it");
     a.drag_to(Id::Level(0), Id::Level(1));
     assert!(a.typing.is_none(), "a drag isn't a click");
+}
+
+#[test]
+fn the_first_click_on_a_level_uses_it_and_the_second_types_in_it() {
+    let mut a = app(USUAL);
+    a.tap(Id::Menu(Menu::Dpi));
+    let other = 1 - a.level;
+    a.tap(Id::Level(other));
+    assert_eq!((a.level, a.typed_now()), (other, None));
+    let value = a.doc.profiles[a.cur].dpi[other].to_string();
+    a.tap(Id::Level(other));
+    assert_eq!(a.typed_now(), Some(value.as_str()));
+    // With the keyboard too.
+    a.hit_key(Named::Escape, Modifiers::empty());
+    a.focus = Some(Id::Level(1 - other));
+    a.hit_key(Named::Enter, Modifiers::empty());
+    assert_eq!((a.level, a.typed_now()), (1 - other, None));
+    a.hit_key(Named::Enter, Modifiers::empty());
+    assert!(a.typed_now().is_some());
+
+    // What's typed moves the level past the one that's clicked next: that one is still the one that was meant.
+    a.hit_key(Named::Escape, Modifiers::empty());
+    a.tap(Id::Level(0));
+    if a.typed_now().is_none() {
+        a.tap(Id::Level(0));
+    }
+    let _ = a.update(Message::Typed("6000".into()));
+    let meant = a.doc.profiles[a.cur].dpi[1];
+    let p = a.middle(Id::Level(1));
+    let _ = a.update(Message::Press(Some(Id::Level(1)), p));
+    let p = &a.doc.profiles[a.cur];
+    assert_eq!((p.dpi[a.level], p.dpi[1]), (meant, 6000));
+}
+
+/// The same switch in the menu and in the settings pulled one animation back and forth for ever.
+#[test]
+fn a_switch_that_is_there_twice_comes_to_rest() {
+    let mut a = app(USUAL);
+    a.tap(Id::Menu(Menu::Buttons));
+    a.tap(Id::Gear);
+    a.tap(Id::Tab(1));
+    assert!(a.words().iter().filter(|w| **w == "Show all labels").count() == 2 && !a.motion.moving.get());
+}
+
+#[test]
+fn a_drag_that_ends_where_it_began_leaves_nothing_to_undo() {
+    let mut a = app(USUAL);
+    a.tap(Id::Menu(Menu::Lights));
+    a.tap(Id::Fx(2));
+    a.tap(Id::Bright);
+    let (from, set, steps) = (a.middle(Id::Bright), a.doc.clone(), a.undo.len());
+    let _ = a.update(Message::Press(Some(Id::Bright), from));
+    let _ = a.update(Message::Drag(None, from + iced::Vector::new(40.0, 0.0)));
+    assert!(a.doc != set);
+    let _ = a.update(Message::Drag(None, from));
+    let _ = a.update(Message::Release(None));
+    assert_eq!((a.doc == set, a.undo.len()), (true, steps));
+}
+
+#[test]
+fn a_new_macro_brought_back_is_the_chosen_one_again() {
+    let mut a = app(USUAL);
+    a.tap(Id::Menu(Menu::Macros));
+    a.tap(Id::NewMacro);
+    let new = a.mac;
+    a.tap(Id::Undo);
+    assert_ne!(a.mac, new);
+    a.tap(Id::Redo);
+    assert_eq!(a.mac, new);
+}
+
+#[test]
+fn a_name_is_never_longer_than_the_mouse_keeps() {
+    let mut a = app(USUAL);
+    let _ = a.click(Id::Profile(a.cur));
+    let _ = a.update(Message::Name("🐭".repeat(20)));
+    a.close_popup();
+    assert_eq!(a.doc.profiles[a.cur].name, "🐭".repeat(12));
+    let _ = a.click(Id::Profile(a.cur));
+    let _ = a.update(Message::Name("Tiếng Việt có dấu đây nhé".into()));
+    a.tap(Id::Row(0));
+    let d = &a.doc;
+    assert_eq!((d.profiles[0].name.as_str(), d.profiles[a.cur].name.as_str()), ("Tiếng Việt có dấu đây nh", "Tiếng Việt có dấu đây 2"));
+    let back = a.mem.clone().unwrap().with(d).unwrap().read(&d.macros);
+    assert!(back.profiles.iter().zip(&d.profiles).all(|(p, q)| p.name == q.name));
+}
+
+#[test]
+fn levels_do_not_come_from_where_they_were_last_time() {
+    let mut a = app(USUAL);
+    let x = |a: &App| a.scene.layers[3].iter().find_map(|(_, op)| if let draw::Op::Words(w) = op { (w.s == "6000").then_some(w.at.x) } else { None });
+    a.tap(Id::Menu(Menu::Dpi));
+    a.tap(Id::Menu(Menu::Dpi));
+    a.edit(|d, p| d.profiles[p].dpi = vec![800, 6000]);
+    let p = a.middle(Id::Menu(Menu::Dpi));
+    let _ = a.update(Message::Press(Some(Id::Menu(Menu::Dpi)), p));
+    let _ = a.update(Message::Release(Some(Id::Menu(Menu::Dpi))));
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        let now = a.motion.now.get() + Duration::from_millis(10);
+        let _ = a.update(Message::Frame(now));
+        seen.extend(x(&a));
+    }
+    assert!(seen.len() > 10 && seen.windows(2).all(|w| (w[0] - w[1]).abs() < 0.1), "{seen:?}");
+}
+
+#[test]
+fn a_button_still_flashes_after_a_hundred_changes() {
+    let mut a = app(USUAL);
+    for i in 0..101 {
+        let _ = a.click(Id::Rate(i % 2));
+    }
+    assert_eq!(a.undo.len(), 100);
+    a.sel = Some(4);
+    let _ = a.bind(Some(4), Act::Code(codes::OFF));
+    assert!(a.beat.bound.is_some_and(|b| b.0 == 4));
+}
+
+#[test]
+fn a_message_makes_way_for_what_is_dragged() {
+    let mut a = app(USUAL);
+    a.tap(Id::Menu(Menu::Buttons));
+    a.sel = None;
+    a.tap(Id::Fold(0));
+    let _ = a.click(Id::Act(0, 2));
+    assert!(a.toast.is_some());
+    a.drag_to(Id::Act(0, 2), Id::Lamp(0));
+    assert!(a.toast.is_none());
 }
 
 #[test]

@@ -90,6 +90,9 @@ struct Ui<'a> {
     pen: Pen,
 }
 
+/// How strong a button's words are while it can't be used.
+pub const OFF_INK: f32 = 0.38;
+
 impl App {
     /// The highlight: one of the fixed colours, or the logo's, light enough to read on.
     pub fn accent(&self) -> Color {
@@ -394,7 +397,7 @@ impl Ui<'_> {
     /// A button with two cut corners.
     fn button(&mut self, r: Rectangle, id: Id, label: &str, live: bool) {
         let hot = if live { self.hot(id) } else { 0.0 };
-        let a = 0.38 + 0.62 * self.on(id, live);
+        let a = OFF_INK + (1.0 - OFF_INK) * self.on(id, live);
         let b = self.sunk(id, r);
         self.pen.fill(cut(b, 8.0), clear(mix(self.k.plate2, self.k.plate3, hot), a));
         self.touch(id, &cut(b, 8.0));
@@ -438,17 +441,17 @@ impl Ui<'_> {
         let hot = self.hot(id);
         self.left(label, r.x, r.center_y(), 15.0, BODY, self.k.ink);
         let t = rect(r.x + r.width - 46.0, r.center_y() - 11.0, 46.0, 22.0);
-        let x = t.x + if on { 21.0 } else { 5.0 };
-        // The knob stretches on its way and pulls the light in behind it.
+        let x = if on { 21.0 } else { 5.0 };
+        // The knob stretches on its way and pulls the light in behind it. The same switch can be in two places at once.
         let (a, b) = self.m.span(("knob", id), x, x + 20.0);
-        let p = ((a - t.x - 5.0) / 16.0).clamp(0.0, 1.0);
+        let p = ((a - 5.0) / 16.0).clamp(0.0, 1.0);
         self.pen.fill(lean(t), mix(self.k.plate2, self.k.plate3, 0.6 + 0.4 * hot));
         if p > 0.0 {
             let (from, to) = ends(SIDE, &lean(t));
             self.pen.fill(slice(&lean(t), SIDE, from, from + (to - from) * p), self.k.accent);
         }
         self.touch(id, &lean(t));
-        self.pen.fill(lean(rect(a, t.y + 4.0, b - a, 14.0)), mix(self.k.ink, self.k.on, p));
+        self.pen.fill(lean(rect(t.x + a, t.y + 4.0, b - a, 14.0)), mix(self.k.ink, self.k.on, p));
         self.pen.hit(id, square(r), Pointer);
     }
 
@@ -813,7 +816,9 @@ impl Ui<'_> {
                         // Of a long list only what's in sight unfolds, so it's never a jump.
                         let all = found.len() as f32 * 33.0;
                         let h = if open < 1.0 { all.min(view.height) * open } else { all };
-                        let v = Veil { way: Vector::new(0.0, 1.0), from: f32::MIN, to: y + h, ink: 1.0, live: on };
+                        // The edge runs on past the last one, or that would stay half faded. Of a long list that one isn't in sight yet.
+                        let past = if all > view.height && open < 1.0 { 0.0 } else { INK * ((open - 0.9) / 0.1).max(0.0) };
+                        let v = Veil { way: Vector::new(0.0, 1.0), from: f32::MIN, to: y + h + past, ink: 1.0, live: on };
                         ui.veiled(v, |ui| ui.actions(g, actions, &found, now, x, y, w, 20.0));
                         y += h;
                     }
@@ -874,7 +879,7 @@ impl Ui<'_> {
         let a = area(self.app.size);
         // All of it fits beside a bottom menu too; without one there's more room for the board.
         let tall = (a.height - if self.app.strip_open() { 120.0 } else { 0.0 }).min(538.0);
-        rect(a.x + a.width - 290.0, a.y, 290.0, self.m.slide("lights tall", tall, 260))
+        rect(a.x + a.width - 290.0, a.y, 290.0, self.m.slide("lights tall", tall, if self.app.strip_open() { 110 } else { 260 }))
     }
     fn strip_at(&self) -> Rectangle {
         let a = area(self.app.size);
@@ -971,6 +976,8 @@ impl Ui<'_> {
         let side = 390.0;
         let t = rect(r.x + 44.0, r.y + 54.0, r.width - side - 140.0, 8.0);
         self.pen.fill(square(t), self.k.well);
+        // A level that isn't there now comes back in its own place later.
+        self.m.forget_levels(p.dpi.len());
         // The rail is lit up to the level the mouse uses.
         let held = matches!(app.press, Some((Id::Level(_), _)));
         let lit = self.m.slide("lit", dpi_at(p.dpi[app.level]) * t.width, if held { 0 } else { 340 });

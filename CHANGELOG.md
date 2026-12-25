@@ -7,10 +7,10 @@
 - A loading screen: your mouse hangs in the dark as lines of light, and its parts lock in as its memory is really read. Then its own lights come on. Click to skip it.
 - Five menus that open only when you want them: Buttons, DPI, Lights, Macros and Games.
 - Drag an action onto a button, or onto its label.
-- Drag a DPI level, or click it and type the number.
+- Click a DPI level to use it, click it again to type its number, or drag it.
 - Up to five profiles. Click the open one to rename, copy or delete it.
 - Reads your mouse and saves each change to it by itself, a second after you stop. The first time, it keeps a backup of what was there.
-- The marked DPI level is the one your mouse uses. Click another to switch the mouse to it, or press its DPI buttons and watch the mark follow.
+- The marked DPI level is the one your mouse uses. Press the mouse's DPI buttons and the mark follows.
 - Pick light colours on the board, with red, green and blue sliders, or by typing a hex code. They show on the mouse at once.
 - Put any key or shortcut on a button: click "Press a key or shortcut", then press it.
 - Record macros with the real timing, including keys you hold.
