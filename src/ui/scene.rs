@@ -150,12 +150,13 @@ impl App {
         let rows = self.rows();
         let (mut w, mut n) = (rows.iter().map(|r| width(r, 15.0, BODY)).fold(170.0, f32::max).min(380.0) + 48.0, rows.len());
         match self.popup {
-            // It stays as it is while someone types.
+            // It stays in its place while someone types.
             Some(Popup::Run(..)) => (w, n) = (340.0, APPS),
             Some(Popup::Background) => w = width(NEEDS, 15.0, BOLD) + 44.0,
             _ => {}
         }
-        let h = n as f32 * 36.0 + 20.0 + self.popup_head();
+        let tall = |n: usize| n as f32 * 36.0 + 20.0 + self.popup_head();
+        let h = tall(n);
         let near = match &self.popup {
             Some(Popup::Profile) => Some(self.tabs().0[self.cur]),
             Some(Popup::Macro) => self.spot(Id::Macro(self.mac)),
@@ -167,7 +168,7 @@ impl App {
         }
         .unwrap_or(rect((self.size.width - w) / 2.0, (self.size.height + h) / 2.0, 0.0, 0.0));
         let y = if near.y < self.size.height / 2.0 { near.y + near.height + 8.0 } else { near.y - h - 8.0 };
-        rect(near.x.min(self.size.width - w - 14.0).max(14.0), y.min(self.size.height - h - 14.0).max(14.0), w, h)
+        rect(near.x.min(self.size.width - w - 14.0).max(14.0), y.min(self.size.height - h - 14.0).max(14.0), w, tall(rows.len()))
     }
     /// The room over a list's rows, for its text field or its question.
     fn popup_head(&self) -> f32 {
@@ -674,7 +675,8 @@ impl Ui<'_> {
             let hint = if let Act::Code(c) = actions[i] { codes::hint(c) } else { String::new() };
             let (hot, on) = (self.hot(id), self.m.fade(("act", g, i), if now == Some(&actions[i]) { 1.0 } else { 0.0 }, SOFT));
             self.pen.fill(square(row), mix(clear(self.k.plate2, hot), self.k.accent, on));
-            self.left(fit(&actions[i].name(), 15.0, BODY, w - 90.0), x + inset, row.center_y(), 15.0, BODY, mix(self.k.ink, self.k.on, on));
+            let room = w - inset - 10.0 - if hint.is_empty() { 0.0 } else { width(&hint, 14.0, BODY) + 10.0 };
+            self.left(fit(&actions[i].name(), 15.0, BODY, room), x + inset, row.center_y(), 15.0, BODY, mix(self.k.ink, self.k.on, on));
             self.pen.words(hint, x + w - 10.0, row.center_y(), 14.0, BODY, mix(self.k.muted, self.k.on, on), Side::Right);
             self.pen.hit(id, square(row), Grab);
         }

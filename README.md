@@ -2,17 +2,18 @@
 
 G HUB doesn't run on Linux, so I'm making my own app for one mouse: the wired Logitech G502 HERO.
 
-**This is still being built.** It reads and saves the mouse, but I haven't tried every button, macro and light on the real one yet.
+**This is still being built.** It reads and saves the mouse, but I haven't tried every part on the real one yet.
 
 ## What it does
 
-- **Buttons:** change what all 11 buttons do, on the normal layer and the G-Shift layer. Any key or shortcut works.
+- **Buttons:** change what all 11 buttons do, on the normal layer and the G-Shift layer. Any key or shortcut works, and a button can also open an app or run a command.
 - **DPI:** up to five levels, the DPI Shift level, and 125 to 1000 reports per second.
-- **Lights:** the logo and the DPI lights, each off, fixed, breathing or cycling.
+- **Lights:** the logo and the DPI lights, each off, fixed, breathing, cycling, or following your screen or your music.
 - **Macros:** record keys or build them step by step, then put them on a button.
-- **Profiles:** all five on the mouse, and one for each game on Hyprland while the app is open.
+- **Profiles:** all five on the mouse, and one for each game on Hyprland. Save one to a file to share it or keep it.
+- **In the background:** an icon in the bar to switch profiles, and a small popup when the profile or the DPI changes.
 
-Everything is stored on the mouse, so it works on any computer. Changes save by themselves.
+Changes save by themselves. Almost everything is stored on the mouse, so it works on any computer. Games, commands, and lights that follow the screen or music need the app to keep running: turn that on in **Settings > Menus**.
 
 ## Build it
 
@@ -43,8 +44,9 @@ Then start it:
 
 - Only the wired G502 HERO (`046d:c08b`) works, not the Lightspeed or the G502 X. I tested it with firmware U127.03.10.
 - Before the first change, the app keeps what was on the mouse in `~/.local/share/g502/original-memory.bin`. **Settings > Mouse** puts it back.
-- Macro names and games are in `~/.config/g502/state.json`, because the mouse has no room for them.
-- `g502 --demo` opens the app with a make-believe mouse.
+- Macro names, games and commands are in `~/.config/g502/state.json`, because the mouse has no room for them.
+- Lights that follow the screen need `grim`, music needs `parec` (from `libpulse`), and popups need `notify-send` (from `libnotify`).
+- `g502 --demo` opens the app with a make-believe mouse, and `g502 --watch` runs only the background part.
 
 This is a fan project. It is not made by Logitech, so use it at your own risk.
 

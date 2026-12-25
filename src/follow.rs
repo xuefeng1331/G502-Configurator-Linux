@@ -35,7 +35,7 @@ impl Drop for Source {
 }
 
 /// How many strips of the screen are looked at, one after the other. The whole screen at once costs forty times as much.
-const STRIPS: usize = 4;
+const STRIPS: usize = 3;
 /// Lights change at most this often.
 const BEAT: Duration = Duration::from_millis(33);
 
@@ -54,7 +54,8 @@ pub fn screen(line: Line<Said>) -> Source {
                 strips[n % STRIPS] = seen;
             }
             let goal = blend(std::array::from_fn(|i| strips[(n + STRIPS - i) % STRIPS]));
-            for _ in 0..5 {
+            // Three looks a second. The compositor pays for each, so more would be felt.
+            for _ in 0..9 {
                 if stopped.load(Ordering::Relaxed) {
                     return;
                 }
@@ -116,7 +117,7 @@ fn strip_colour(ppm: &[u8]) -> Option<[f32; 4]> {
 /// One colour from the strips, newest first. The older ones count for less.
 fn blend(strips: [[f32; 4]; STRIPS]) -> [f32; 3] {
     let mut sum = [0.0; 4];
-    for (strip, much) in strips.iter().zip([1.0, 0.7, 0.5, 0.35]) {
+    for (strip, much) in strips.iter().zip([1.0, 0.7, 0.5]) {
         sum.iter_mut().zip(strip).for_each(|(s, v)| *s += v * much);
     }
     if sum[3] == 0.0 {
@@ -202,6 +203,15 @@ mod tests {
         p[..210].fill([200, 20, 20]);
         let [r, g, b] = colour(&ppm(&p));
         assert!(r > 150.0 && g < 60.0 && b < 60.0, "{r} {g} {b}");
+    }
+
+    /// Looks at the real screen: `cargo test real_screen -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs Hyprland"]
+    fn real_screen() {
+        let place = monitor().expect("no monitor");
+        let strips = std::array::from_fn(|i| look(place, i).expect("grim showed nothing"));
+        println!("{place:?} {:?}", blend(strips));
     }
 
     #[test]

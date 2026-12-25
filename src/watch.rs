@@ -437,7 +437,7 @@ impl Watch {
             Said::Deaf => (self.music, self.loud) = (None, 0.0),
             Said::Open => {
                 if let Some(exe) = me() {
-                    let _ = detached(&[exe.as_os_str()]);
+                    let _ = detached(&[exe.as_os_str(), "--demo".as_ref()][..if demo { 2 } else { 1 }]);
                 }
             }
             Said::Pick(slot) => pick = Some(slot),
@@ -518,7 +518,8 @@ pub fn run(demo: bool) -> Result<(), String> {
         eprintln!("g502: changes made in the app are only seen after a restart");
     }
     let front = line.clone();
-    worker::fronts(true, move |class| front.send(Said::Front(class)));
+    // After a logout it would be deaf, and in the way of the next login's.
+    worker::fronts(true, move |class| front.send(class.map_or(Said::Quit, Said::Front)));
     let mut w = Watch {
         state: State::load(),
         brain: Brain::new(Doc::plain(), 0),

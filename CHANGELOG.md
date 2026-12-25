@@ -14,7 +14,11 @@
 - Pick light colours on the board, with red, green and blue sliders, or by typing a hex code. They show on the mouse at once.
 - Put any key or shortcut on a button: click "Press a key or shortcut", then press it.
 - Record macros with the real timing, including keys you hold.
-- Switch profiles by game on Hyprland, while the app is open.
+- Switch profiles by game on Hyprland, also while the window is closed.
+- Open an app or run a command with a mouse button.
+- Lights that follow your screen or your music.
+- Keep the app running in the background, with an icon in the bar and small popups. It's off until you turn it on in Settings.
+- Save a profile to a file, and load one.
 - Click the background to let go of the chosen button.
 - Undo and Redo for every change.
 - Bring back a profile's factory settings, or the whole backup, in Settings.

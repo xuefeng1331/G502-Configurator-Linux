@@ -279,7 +279,7 @@ pub struct App {
 
 pub fn run(demo: bool) -> Result<(), String> {
     // Two windows would undo each other's changes.
-    let only = watch::only("window");
+    let only = if demo { None } else { watch::only("window") };
     if !demo && only.is_none() {
         eprintln!("g502: the window is already open");
         watch::raise();
