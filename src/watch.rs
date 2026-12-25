@@ -352,6 +352,15 @@ impl Watch {
 
     /// Takes in what the mouse said, and has it do what it should do now.
     fn serve(&mut self, h: &mut Held) -> Result<(), Fail> {
+        self.answer(h)?;
+        // What it said in the meantime would wait for the next thing to happen.
+        while !h.m.presses.is_empty() || h.m.moved || h.m.stepped {
+            self.answer(h)?;
+        }
+        Ok(())
+    }
+
+    fn answer(&mut self, h: &mut Held) -> Result<(), Fail> {
         h.m.listen()?;
         for down in std::mem::take(&mut h.m.presses) {
             for run in self.brain.buttons(down) {

@@ -164,7 +164,8 @@ impl<T: FnMut(News) -> bool> Worker<T> {
     fn serve(&mut self, mut m: Mouse) -> Result<(), Fail> {
         let mut now = self.found(&mut m)?;
         loop {
-            let [_, bell] = wait([m.fd(), self.ear.as_raw_fd()], -1);
+            // What the mouse said during the last answers is news already.
+            let [_, bell] = wait([m.fd(), self.ear.as_raw_fd()], if m.moved || m.stepped { 0 } else { -1 });
             m.listen()?;
             if bell && !heard(&mut self.ear) {
                 return Ok(());
