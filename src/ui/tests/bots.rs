@@ -306,8 +306,11 @@ impl Bot {
         if self.down {
             self.release();
         }
-        if self.a.capture.is_some() || self.a.recording.is_some() {
-            self.key(Named::Escape, Modifiers::empty());
+        // The first Escape ends waiting for a key, the second a recording.
+        for _ in 0..2 {
+            if self.a.capture.is_some() || self.a.recording.is_some() {
+                self.key(Named::Escape, Modifiers::empty());
+            }
         }
         for _ in 0..5 {
             self.wait(300);
@@ -401,12 +404,13 @@ impl Bot {
     }
     /// Words may cross for a moment while things move, but not long enough to be read as a mess.
     fn moves_well(&mut self, ms: f32) {
+        let most = std::env::var("BOT_MOST").ok().and_then(|v| v.parse().ok()).unwrap_or(35.0);
         let now = self.piles(0.5).1;
         self.crossing.retain(|k, _| now.contains(k));
         for k in now {
             let t = self.crossing.entry(k.clone()).or_default();
             *t += ms;
-            if *t > 70.0 {
+            if *t > most {
                 self.flaw(format!("“{}” and “{}” lie on each other while they move (layer {})", k.0, k.1, k.2));
             }
         }

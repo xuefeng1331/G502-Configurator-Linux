@@ -368,7 +368,7 @@ fn a_name_is_never_longer_than_the_mouse_keeps() {
 #[test]
 fn levels_do_not_come_from_where_they_were_last_time() {
     let mut a = app(USUAL);
-    let x = |a: &App| a.scene.layers[3].iter().find_map(|(_, op)| if let draw::Op::Words(w) = op { (w.s == "6000").then_some(w.at.x) } else { None });
+    let x = |a: &App| a.scene.layers[4].iter().find_map(|(_, op)| if let draw::Op::Words(w) = op { (w.s == "6000").then_some(w.at.x) } else { None });
     a.tap(Id::Menu(Menu::Dpi));
     a.tap(Id::Menu(Menu::Dpi));
     a.edit(|d, p| d.profiles[p].dpi = vec![800, 6000]);

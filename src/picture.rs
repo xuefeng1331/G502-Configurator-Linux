@@ -161,8 +161,8 @@ fn alpha_only(a: &[f32], rgb: [u8; 3], strength: f32) -> Vec<u8> {
 
 impl Picture {
     pub fn new() -> Picture {
-        let body = decode(include_bytes!("../assets/mouse/mouse.png"));
-        let masks = [decode(include_bytes!("../assets/mouse/light-logo.png")), decode(include_bytes!("../assets/mouse/light-dpi.png"))];
+        let body = decode(include_bytes!(concat!(env!("PICTURE"), "/mouse.png")));
+        let masks = [decode(include_bytes!(concat!(env!("PICTURE"), "/light-logo.png"))), decode(include_bytes!(concat!(env!("PICTURE"), "/light-dpi.png")))];
         let hover = (0..11).map(|b| lit(&body, b, |c| [c[0] * 1.35 + 26.0, c[1] * 1.35 + 28.0, c[2] * 1.35 + 32.0])).collect();
 
         // The shadow is soft, so a quarter of the size is plenty.

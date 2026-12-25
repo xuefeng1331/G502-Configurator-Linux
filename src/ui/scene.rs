@@ -285,15 +285,17 @@ impl App {
         ui.come("buttons", self.is_open(Menu::Buttons), 320, SIDE, &cut(rect(a.x, a.y, 262.0, a.height - 120.0), 14.0), |ui| ui.buttons());
         let lights = ui.lights_at();
         ui.come("lights", self.is_open(Menu::Lights), 320, SIDE * -1.0, &cut(lights, 14.0), |ui| ui.lights());
+        // Over the lights, which make room for it only while it comes.
+        ui.pen.layer = 4;
         ui.come("strip", self.strip_open(), 340, SIDE, &cut(ui.strip_at(), 14.0), |ui| ui.strip());
         if !self.ready() && self.stuck() {
             ui.come("gate", true, 320, SIDE, &square(a), |ui| ui.gate());
         } else {
             self.motion.forget("gate");
         }
-        ui.pen.layer = 4;
-        ui.come("page", self.page.is_some(), 260, DOWN, &cut(self.page_at(), 14.0), |ui| ui.settings());
         ui.pen.layer = 5;
+        ui.come("page", self.page.is_some(), 260, DOWN, &cut(self.page_at(), 14.0), |ui| ui.settings());
+        ui.pen.layer = 6;
         if !self.ready() && !self.stuck() {
             ui.loading();
         }
@@ -498,11 +500,14 @@ impl Ui<'_> {
     fn header(&mut self) {
         let app = self.app;
         self.left("G502 Configurator", 10.0, 36.0, 19.0, BOLD, self.k.ink);
-        let (mut tabs, end) = app.tabs();
+        let (mut tabs, _) = app.tabs();
+        // Only their widths move, and each starts where the one before it ends.
+        let mut end = tabs[0].x;
         for (i, r) in tabs.iter_mut().enumerate() {
-            *r = rect(self.m.slide(("tab", i), r.x, 240), r.y, self.m.slide(("tab w", i), r.width, 240), r.height);
+            *r = rect(end, r.y, self.m.slide(("tab", i), r.width, 240), r.height);
+            end += r.width - 19.0;
         }
-        let end = self.m.slide("tabs", end, 240);
+        (tabs.len()..MAX_PROFILES).for_each(|i| self.m.forget(("tab", i)));
         if app.ready() {
             self.profiles(&tabs, end);
         }
@@ -879,7 +884,7 @@ impl Ui<'_> {
         let a = area(self.app.size);
         // All of it fits beside a bottom menu too; without one there's more room for the board.
         let tall = (a.height - if self.app.strip_open() { 120.0 } else { 0.0 }).min(538.0);
-        rect(a.x + a.width - 290.0, a.y, 290.0, self.m.slide("lights tall", tall, if self.app.strip_open() { 110 } else { 260 }))
+        rect(a.x + a.width - 290.0, a.y, 290.0, self.m.slide("lights tall", tall, 260))
     }
     fn strip_at(&self) -> Rectangle {
         let a = area(self.app.size);
@@ -992,11 +997,14 @@ impl Ui<'_> {
         let wide: Vec<f32> = p.dpi.iter().map(|v| width(&v.to_string(), 15.0, BOLD) + 34.0).collect();
         let mut x: Vec<f32> = p.dpi.iter().map(|&v| t.x + dpi_at(v) * t.width).collect();
         spread(&mut x, &wide, t.x - 26.0, t.x + t.width + 26.0);
+        // On their way they stay apart too.
+        let ms = |i| if held && i == app.level { 0 } else { 260 };
+        x.iter_mut().enumerate().for_each(|(i, x)| *x = self.m.slide(("level", i), *x, ms(i)));
+        spread(&mut x, &wide, t.x - 26.0, t.x + t.width + 26.0);
         for (i, &v) in p.dpi.iter().enumerate() {
             let id = Id::Level(i);
             let mine = i == app.level;
-            let ms = if held && mine { 0 } else { 260 };
-            let x = self.m.slide(("level", i), x[i], ms);
+            let (x, ms) = (x[i], ms(i));
             let (on, up) = (self.on(id, mine), self.on(("up", id), self.held(id)));
             let h = rect(x - wide[i] / 2.0, r.y + 12.0 - 3.0 * up, wide[i], 30.0);
             let c = mix(mix(self.k.plate2, self.k.plate3, 0.4 + 0.6 * self.hot(id)), self.k.accent, on);

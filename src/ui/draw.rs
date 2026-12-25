@@ -21,7 +21,7 @@ pub const BODY: Font = chakra(Weight::Normal);
 pub const MEDIUM: Font = chakra(Weight::Medium);
 pub const BOLD: Font = chakra(Weight::Semibold);
 
-pub const LAYERS: usize = 6;
+pub const LAYERS: usize = 7;
 
 pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Rectangle {
     Rectangle { x, y, width, height }

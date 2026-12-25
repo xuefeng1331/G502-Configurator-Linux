@@ -1,0 +1,77 @@
+# Builds the app, installs it on a clean Ubuntu and Fedora, and opens it there.
+# A tag like v0.1.0 also publishes it as a release.
+name: release
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # glibc 2.28: it then runs on Linux from 2018 on, not only on the newest.
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+      - run: ~/.cargo/bin/cargo build --release --locked
+      - name: Pack
+        run: |
+          mkdir g502-linux
+          cp target/release/g502 install.sh assets/70-g502.rules packaging/g502.desktop packaging/g502.svg LICENSE assets/fonts/OFL.txt g502-linux/
+          strip g502-linux/g502
+          tar -czf g502-linux-x86_64.tar.gz g502-linux
+      - uses: actions/upload-artifact@v4
+        with: {name: app, path: g502-linux-x86_64.tar.gz}
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update --no-self-update stable && cargo test --locked
+  try:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {name: ubuntu, image: 'ubuntu:22.04', get: 'apt-get update -qq && apt-get install -qqy xvfb x11-apps imagemagick mesa-vulkan-drivers libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxi6 libx11-xcb1 >/dev/null'}
+          - {name: fedora, image: 'fedora:latest', get: 'dnf -qy install tar xorg-x11-server-Xvfb xwd ImageMagick mesa-vulkan-drivers mesa-dri-drivers libxkbcommon-x11 libXcursor libXi libX11-xcb >/dev/null'}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: app}
+      - name: Install it as anyone would, and open it
+        run: |
+          ${{ matrix.get }}
+          tar -xzf g502-linux-x86_64.tar.gz
+          mkdir -p /etc/udev/rules.d
+          g502-linux/install.sh
+          test -s /etc/udev/rules.d/70-g502.rules
+          grep -q "Exec=\"$HOME/.local/bin/g502\"" ~/.local/share/applications/g502.desktop
+          Xvfb :9 -screen 0 1240x760x24 & sleep 3
+          export DISPLAY=:9 XDG_RUNTIME_DIR=$(mktemp -d)
+          ~/.local/bin/g502 --demo & app=$!
+          sleep 25
+          kill -0 $app
+          xwd -root -silent | convert xwd:- ${{ matrix.name }}.png
+          test "$(convert ${{ matrix.name }}.png -format %k info:)" -gt 1000
+          kill $app
+          g502-linux/install.sh --remove
+          test ! -e ~/.local/bin/g502
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "${{ matrix.name }}", path: "${{ matrix.name }}.png"}
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, test, try]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: app}
+      - run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on=index($0,"## " v)==1; next} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" g502-linux-x86_64.tar.gz --title "G502 Configurator $GITHUB_REF_NAME" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
