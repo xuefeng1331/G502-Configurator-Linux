@@ -277,8 +277,7 @@ pub struct App {
     pub intro: Intro,
     pub motion: Motion,
     pub beat: Beat,
-    /// What the pointer last came to, and what was last pressed, where and when.
-    entered: Option<(Id, Instant)>,
+    /// What was last pressed, where and when.
     tapped: Option<(Id, Point, Instant)>,
     /// Where the pointer last did something.
     hand: Point,
@@ -383,7 +382,6 @@ impl App {
             intro: Intro::default(),
             motion: Motion::new(),
             beat: Beat::default(),
-            entered: None,
             tapped: None,
             hand: Point::ORIGIN,
             pic: Picture::new(),
@@ -424,7 +422,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let mut now = Instant::now().max(self.motion.now.get());
         self.motion.now.set(now);
-        let (before, over, cur, level) = (self.set.clone(), self.over, self.cur, self.level);
+        let (before, cur, level) = (self.set.clone(), self.cur, self.level);
         let mut jump = false;
         let mut task = Task::none();
         match message {
@@ -507,9 +505,6 @@ impl App {
         }
         self.sync();
         self.play(now);
-        if self.over != over {
-            self.entered = self.over.map(|id| (id, now));
-        }
         if self.ready() && self.cur != cur {
             self.beat.profile = Some(now);
         } else if self.ready() && self.level != level && !matches!(self.press, Some((Id::Level(_), _)) if self.changed) {

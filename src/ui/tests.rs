@@ -645,6 +645,35 @@ fn a_menu_can_be_used_while_it_opens_and_not_while_it_closes() {
 }
 
 #[test]
+fn pointing_at_a_control_only_changes_its_colour() {
+    let look = |a: &App| -> (Vec<String>, Vec<String>) {
+        let ops = a.scene.layers.iter().flatten().map(|(_, op)| match op {
+            draw::Op::Fill(s, c) => (format!("{s:?}"), format!("{c:?}")),
+            draw::Op::Line(s, w, c, _) => (format!("{s:?} {w}"), format!("{c:?}")),
+            draw::Op::Words(w) => (w.s.clone(), String::new()),
+            _ => Default::default(),
+        });
+        ops.unzip()
+    };
+    let mut a = app(USUAL);
+    a.tap(Id::Gear);
+    let _ = a.update(Message::Hover(None));
+    a.wait();
+    let rest = look(&a);
+    for id in [Id::Menu(Menu::Dpi), Id::Gear, Id::Profile(1), Id::AddProfile, Id::Accent(1), Id::Tab(2), Id::Size(0)] {
+        let _ = a.update(Message::Hover(Some(id)));
+        for ms in [30, 200] {
+            let _ = a.update(Message::Frame(a.motion.now.get() + Duration::from_millis(ms)));
+            let now = look(&a);
+            assert_eq!(now.0, rest.0, "{id:?}");
+            assert!(now.1 != rest.1 || id == Id::Gear, "{id:?} shows it's pointed at");
+        }
+        let _ = a.update(Message::Hover(None));
+        a.wait();
+    }
+}
+
+#[test]
 fn without_animations_everything_is_there_at_once() {
     let mut a = with(Settings { animate: false, ..Settings::default() }, USUAL);
     for (id, word) in [(Id::Menu(Menu::Dpi), "25600"), (Id::Menu(Menu::Games), "Add a game"), (Id::Gear, "Highlight"), (Id::Tab(4), "Version")] {

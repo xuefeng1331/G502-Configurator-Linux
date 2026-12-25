@@ -359,19 +359,12 @@ impl Ui<'_> {
         self.pen.fill(slice(shape, way, at - 2.5, at), clear(mix(a, Color::WHITE, 0.45), strong));
     }
 
-    /// What a control shows when the pointer comes to it, a glint, and when it's pressed: light that spreads from there.
+    /// What a pressed control shows: light that spreads from there.
     fn touch(&mut self, id: Id, shape: &[Point]) {
-        let app = self.app;
-        let (a, b) = ends(SIDE, shape);
-        if let Some(t) = app.entered.filter(|e| e.0 == id && app.drag.is_none()).and_then(|e| self.m.since(Some(e.1), 420)) {
-            let at = a + (b - a + 40.0) * (1.0 - (1.0 - t).powi(2));
-            let c = clear(Color::WHITE, 0.24 * (1.0 - t));
-            self.pen.fill(slice(shape, SIDE, at - 16.0, at), c);
-            self.pen.fill(slice(shape, SIDE, at - 25.0, at - 21.0), c);
-        }
-        if let Some((_, p, at)) = app.tapped.filter(|e| e.0 == id)
+        if let Some((_, p, at)) = self.app.tapped.filter(|e| e.0 == id)
             && let Some(t) = self.m.since(Some(at), 380)
         {
+            let (a, b) = ends(SIDE, shape);
             let (o, w) = (along(SIDE, p), (b - a) * (1.0 - (1.0 - t).powi(3)));
             self.pen.fill(slice(shape, SIDE, o - w, o + w), clear(mix(self.k.accent, Color::WHITE, 0.4), 0.42 * (1.0 - t)));
         }
@@ -387,8 +380,9 @@ impl Ui<'_> {
     fn on(&self, key: impl Hash, on: bool) -> f32 {
         self.m.slide(("on", key), f32::from(on), 160)
     }
+    /// Whether a control is pointed at. That only ever changes its colour: nothing on it moves, grows or shines.
     fn hot(&self, id: Id) -> f32 {
-        self.m.slide(("hot", id), f32::from(self.app.over == Some(id) && self.app.drag.is_none()), 110)
+        self.m.slide(("hot", id), f32::from(self.app.over == Some(id) && self.app.drag.is_none()), 80)
     }
     fn left(&mut self, s: impl Into<String>, x: f32, y: f32, size: f32, font: Font, c: Color) {
         self.pen.words(s, x, y, size, font, c, Side::Left);
@@ -470,8 +464,9 @@ impl Ui<'_> {
             self.pen.fill(square(b), self.k.well);
             self.pen.fill(square(rect(b.x, b.y, b.width * t, b.height)), self.k.accent);
         }
-        let grow = 1.0 + self.hot(id) + 1.5 * self.on(id, self.held(id));
-        self.pen.fill(lean(rect(b.x + b.width * t - 9.0 - grow, b.center_y() - 8.0 - grow, 18.0 + 2.0 * grow, 16.0 + 2.0 * grow)), self.k.accent);
+        let grow = 1.0 + 1.5 * self.on(id, self.held(id));
+        let c = mix(self.k.accent, self.k.ink, 0.3 * self.hot(id));
+        self.pen.fill(lean(rect(b.x + b.width * t - 9.0 - grow, b.center_y() - 8.0 - grow, 18.0 + 2.0 * grow, 16.0 + 2.0 * grow)), c);
         self.pen.hit(id, square(rect(b.x, r.y, b.width, r.height)), ResizingHorizontally);
     }
 
@@ -532,9 +527,8 @@ impl Ui<'_> {
             let bg = mix(self.k.plate, self.k.plate2, self.hot(Id::AddProfile));
             self.pen.fill(lean(r), bg);
             self.touch(Id::AddProfile, &lean(r));
-            let (o, turn) = (r.center(), self.hot(Id::AddProfile) * std::f32::consts::FRAC_PI_2);
-            for a in [turn, turn + std::f32::consts::FRAC_PI_2] {
-                let d = Vector::new(a.cos(), a.sin()) * 6.0;
+            let o = r.center();
+            for d in [Vector::new(6.0, 0.0), Vector::new(0.0, 6.0)] {
                 self.pen.line(vec![o - d, o + d], 2.0, c);
             }
             self.pen.hit(Id::AddProfile, lean(r), Pointer);
@@ -549,8 +543,8 @@ impl Ui<'_> {
         let (bg, ink) = (mix(mix(self.k.plate, self.k.plate2, hot), self.k.accent, on), mix(self.k.ink, self.k.on, on));
         self.pen.fill(cut(self.sunk(Id::Gear, gear), 8.0), bg);
         self.touch(Id::Gear, &cut(gear, 8.0));
-        // It turns one tooth when it's pointed at, and further when it opens.
-        let turn = self.m.go("turn", 0.0, f32::from(app.page.is_some()) * 3.0 + f32::from(app.over == Some(Id::Gear)), 420, Ease::Lock);
+        // It turns when it opens.
+        let turn = self.m.go("turn", 0.0, f32::from(app.page.is_some()) * 3.0, 420, Ease::Lock);
         self.gear(Point::new(gear.x + 24.0, gear.center_y()), ink, bg, turn * std::f32::consts::FRAC_PI_4);
         self.left("Settings", gear.x + 41.0, gear.center_y(), 15.0, MEDIUM, ink);
         if app.set.seen != VERSION {
@@ -602,8 +596,9 @@ impl Ui<'_> {
             // They rise one after the other and lock in.
             let r = there + Vector::new(0.0, 66.0 * (1.0 - self.m.go(("rise", *m), 0.0, 1.0, 380 + i as u16 * 90, Ease::Lock)));
             let open = self.m.shown(("open", *m), app.is_open(*m), 300);
-            let strong = self.hot(Id::Menu(*m)).max(open);
-            self.pen.fill(lean(r), mix(self.k.plate, self.k.plate2, strong));
+            let hot = self.hot(Id::Menu(*m));
+            let strong = hot.max(open);
+            self.pen.fill(lean(r), mix(mix(self.k.plate, self.k.plate2, strong), self.k.plate3, hot * open));
             if open > 0.0 {
                 // Light comes up from the line under an open menu.
                 self.pen.slope(lean(r), Point::new(r.x, r.y + r.height), Point::new(r.x, r.y), &[(0.0, clear(self.k.accent, 0.26 * open)), (0.8, clear(self.k.accent, 0.0))]);
@@ -1165,7 +1160,7 @@ impl Ui<'_> {
         for (i, (_, colour)) in ACCENTS.iter().enumerate() {
             let b = rect(c.x + i as f32 * 42.0, c.y, 54.0, 36.0);
             let id = Id::Accent(i);
-            self.pen.fill(lean(self.sunk(id, b)), *colour);
+            self.pen.fill(lean(self.sunk(id, b)), mix(*colour, self.k.ground, 0.18 * self.hot(id)));
             self.touch(id, &lean(b));
             self.pen.hit(id, lean(b), Pointer);
         }
