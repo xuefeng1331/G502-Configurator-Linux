@@ -694,3 +694,113 @@ fn without_a_mouse_there_is_only_a_word_about_it() {
     a.wait();
     assert!(a.scene.hit(&Id::Capture).is_some() && a.cur == 1);
 }
+
+#[test]
+fn a_button_starts_an_app_or_a_command() {
+    let mut a = app(USUAL);
+    a.tap(Id::Button(5));
+    let g = a.groups().iter().position(|g| g.0 == "Apps and commands").unwrap();
+    let _ = a.click(Id::Act(g, 0));
+    let Some(Popup::Run(5, _)) = a.popup else { panic!("{:?}", a.popup) };
+    a.popup = Some(Popup::Run(5, ["Discord", "Disks", "Files"].map(|n| (n.to_string(), format!("run-{n}"))).into()));
+    assert_eq!(a.rows(), ["Discord", "Disks", "Files"]);
+    let _ = a.update(Message::Name("dis".into()));
+    assert_eq!(a.rows(), ["Discord", "Disks", "Run “dis”"]);
+    // Enter takes the first; then it asks, as nothing runs it yet.
+    let _ = a.update(Message::Named);
+    assert_eq!((&a.doc.profiles[0].binds[0][5], &a.popup), (&Act::Run("Discord".into(), "run-Discord".into()), &Some(Popup::Background)));
+    a.wait();
+    a.tap(Id::Row(1));
+    assert!(!a.set.background);
+    // A command of one's own, which may be longer than a name.
+    let line = "notify-send hello 'a long line with many words'";
+    let _ = a.click(Id::Act(g, 1));
+    a.popup = Some(Popup::Run(5, vec![("Hello".into(), "x".into())]));
+    let _ = a.update(Message::Name(line.into()));
+    a.wait();
+    a.tap(Id::Row(0));
+    assert_eq!(a.doc.profiles[0].binds[0][5], Act::Run(line.into(), line.into()));
+    a.wait();
+    a.tap(Id::Row(0));
+    assert!(a.set.background && a.popup.is_none());
+    assert_eq!(a.groups()[g].1.len(), 2, "it can go on another button too");
+    // It's gone from the mouse's own point of view, and undone like anything else.
+    let stored = a.mem.clone().unwrap().with(&a.doc).unwrap().read(&[]);
+    assert_eq!(stored.profiles[0].binds[0][5], Act::Code(codes::OFF));
+    a.tap(Id::Undo);
+    a.tap(Id::Undo);
+    assert_ne!(a.bound(5), line);
+}
+
+#[test]
+fn an_app_named_like_what_is_typed_and_the_typed_line_are_two_rows() {
+    let mut a = app(USUAL);
+    a.popup = Some(Popup::Run(5, vec![("Run “x”".into(), "app".into())]));
+    let _ = a.update(Message::Name("x".into()));
+    a.wait();
+    a.tap(Id::Row(1));
+    assert_eq!(a.doc.profiles[0].binds[0][5], Act::Run("x".into(), "x".into()));
+}
+
+#[test]
+fn what_needs_the_background_part_asks_for_it_once() {
+    let mut a = app(USUAL);
+    a.tap(Id::Menu(Menu::Lights));
+    let _ = a.click(Id::Fx(5));
+    a.wait();
+    if a.popup.is_none() {
+        assert!(!crate::follow::has("parec"));
+        return;
+    }
+    assert!(a.words().contains(&"That needs the app to keep running"));
+    a.tap(Id::Row(0));
+    assert!(a.set.background && a.light().fx == Fx::Music);
+    let _ = a.click(Id::Fx(4));
+    assert!(a.popup.is_none());
+    // It can be turned off in the settings, and what starts at login goes with it.
+    a.tap(Id::Gear);
+    a.tap(Id::Tab(1));
+    a.tap(Id::Login);
+    a.tap(Id::Background);
+    assert!(!a.set.background && !a.set.login && a.scene.hit(&Id::Login).is_none());
+    // Resetting the looks doesn't stop it.
+    (a.set.background, a.set.accent) = (true, 2);
+    let _ = a.click(Id::Reset);
+    assert!(a.set.background && a.set.accent == 0);
+}
+
+#[test]
+fn a_profile_from_a_file_is_one_undo_step() {
+    let mut a = app(USUAL);
+    let file = crate::setup::write(&a.doc, 1);
+    let before = a.doc.clone();
+    a.tap(Id::Profile(2));
+    let _ = a.update(Message::Loaded(2, None));
+    assert!(a.doc == before && a.toast.is_none());
+    let _ = a.update(Message::Loaded(2, Some(Ok(file))));
+    assert_eq!((a.doc.profiles[2].name.as_str(), a.doc.profiles[2].slot, a.cur), ("WuWa", 2, 2));
+    a.wait();
+    a.tap(Id::Undo);
+    assert!(a.doc == before);
+    let _ = a.update(Message::Loaded(2, Some(Ok("[]".into()))));
+    assert!(a.doc == before && a.toast.is_some());
+    a.tap(Id::Profile(2));
+    assert_eq!(a.rows(), ["Copy profile", "Save to a file", "Load from a file", "Delete profile"]);
+}
+
+#[test]
+fn commands_come_back_with_the_mouse_unless_everything_was_put_back() {
+    let mut a = app(USUAL);
+    let run = Act::Run("Discord".into(), "discord".into());
+    let act = run.clone();
+    a.edit(|d, _| d.profiles[0].binds[0][5] = act);
+    let m = a.mem.clone().unwrap().with(&a.doc).unwrap();
+    a.kept = State::of(&a.doc);
+    a.mem = None;
+    found(&mut a, m.clone(), 0);
+    assert_eq!(a.doc.profiles[0].binds[0][5], run);
+    (a.reload, a.mem) = (true, None);
+    found(&mut a, m, 0);
+    assert_eq!(a.doc.profiles[0].binds[0][5], Act::Code(codes::OFF));
+    assert!(a.dirty.is_some(), "so the app forgets them too");
+}

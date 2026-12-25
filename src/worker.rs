@@ -256,21 +256,31 @@ pub fn demo() -> impl Stream<Item = News> {
     })
 }
 
-/// The class of each window that comes to the front, on Hyprland.
-pub fn front() -> impl Stream<Item = News> {
-    let (tx, rx) = news::unbounded();
+/// Tells the class of each window that comes to the front, on Hyprland, and of the one that's there already if wanted.
+pub fn fronts(first: bool, mut tell: impl FnMut(String) -> bool + Send + 'static) {
     let path = std::env::var("XDG_RUNTIME_DIR").and_then(|run| Ok(format!("{run}/hypr/{}/.socket2.sock", std::env::var("HYPRLAND_INSTANCE_SIGNATURE")?)));
     if let Some(s) = path.ok().and_then(|p| UnixStream::connect(p).ok()) {
         std::thread::spawn(move || {
             use std::io::BufRead;
+            if first
+                && let Ok(o) = std::process::Command::new("hyprctl").args(["activewindow", "-j"]).output()
+                && let Ok(w) = serde_json::from_slice::<serde_json::Value>(&o.stdout)
+                && !tell(w["class"].as_str().unwrap_or_default().into())
+            {
+                return;
+            }
             for line in std::io::BufReader::new(s).lines().map_while(Result::ok) {
                 let Some(class) = line.strip_prefix("activewindow>>").and_then(|w| w.split(',').next()) else { continue };
-                if tx.unbounded_send(News::Front(class.into())).is_err() {
+                if !tell(class.into()) {
                     return;
                 }
             }
         });
     }
+}
+pub fn front() -> impl Stream<Item = News> {
+    let (tx, rx) = news::unbounded();
+    fronts(false, move |class| tx.unbounded_send(News::Front(class)).is_ok());
     rx
 }
 

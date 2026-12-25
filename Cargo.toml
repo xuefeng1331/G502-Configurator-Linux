@@ -8,7 +8,9 @@ license = "MIT"
 dirs = "7"
 iced = { version = "0.14", features = ["advanced", "canvas", "image", "tokio"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+ksni = { version = "0.4", default-features = false, features = ["tokio", "blocking"] }
 libc = "0.2"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

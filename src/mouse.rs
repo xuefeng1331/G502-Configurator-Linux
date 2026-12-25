@@ -98,6 +98,7 @@ impl Mouse {
 
     pub fn over(io: File, ours: u8) -> Result<Mouse, Fail> {
         let mut m = Mouse { io, ours, lights: 0, profiles: 0, spy: 0, firmware: String::new(), moved: false, stepped: false, presses: Vec::new() };
+        let _alone = m.alone();
         let mut feature = |code: u16| {
             let i = m.ask(0, 0, &code.to_be_bytes())?[0];
             if i == 0 { Err(Fail::Refused(9)) } else { Ok(i) }
@@ -187,6 +188,7 @@ impl Mouse {
     }
     /// Reads the profiles again, and leaves the rest as it was.
     pub fn profiles(&mut self, m: &mut Memory) -> Result<(), Fail> {
+        let _alone = self.alone();
         for (n, s) in m.sectors.iter_mut().enumerate().take(6) {
             *s = self.sector(n)?;
         }

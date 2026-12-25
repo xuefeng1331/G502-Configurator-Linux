@@ -22,6 +22,7 @@ use crate::model::{Act, DOUBLE, Doc, Fx, Game, Light, MAX_PROFILES, Macro, OFF, 
 use crate::picture::Picture;
 use crate::settings::{Menu, Moves, SIZES, Settings, State, VERSION};
 use crate::worker::{self, News, Order, Orders, WHOLE};
+use crate::{apps, follow, setup, watch};
 use draw::{BODY, Hands, LAYERS, Scene, Sheet};
 use motion::Motion;
 
@@ -99,6 +100,9 @@ pub enum Id {
     Moves(usize),
     Bar(Menu),
     Reopen,
+    /// The background part: whether it runs, and whether it starts at login.
+    Background,
+    Login,
     Reset,
     /// The chosen profile as the factory made it, and the whole mouse as it was before this app.
     Factory,
@@ -134,6 +138,11 @@ pub enum Message {
     /// A DPI value or a colour's code being typed.
     Typed(String),
     Named,
+    /// The profile in this place on the mouse goes to a file, or comes from one. None if no file was chosen.
+    Wrote(Option<Result<(), String>>),
+    Loaded(usize, Option<Result<String, String>>),
+    /// Starting at login was turned on or off.
+    AtLogin(bool, Result<(), String>),
     News(News),
     Close,
 }
@@ -163,7 +172,21 @@ pub enum Popup {
     AddGame(Vec<(String, String)>),
     Game(usize),
     Macro,
+    /// What this button should start, from the apps that are installed.
+    Run(u8, Vec<(String, String)>),
+    /// What was chosen only works with the background part.
+    Background,
 }
+
+impl Popup {
+    /// Has a text field.
+    pub fn named(&self) -> bool {
+        matches!(self, Popup::Profile | Popup::Macro | Popup::Run(..))
+    }
+}
+
+/// How many apps the list shows at once.
+pub const APPS: usize = 7;
 
 /// The settings tab with the changelog.
 pub const NEWS_TAB: usize = 3;
@@ -254,8 +277,21 @@ pub struct App {
     scene: Rc<Scene>,
 }
 
-pub fn run(demo: bool) -> iced::Result {
+pub fn run(demo: bool) -> Result<(), String> {
+    // Two windows would undo each other's changes.
+    let only = watch::only("window");
+    if !demo && only.is_none() {
+        eprintln!("g502: the window is already open");
+        watch::raise();
+        return Ok(());
+    }
     let set = Settings::load();
+    if set.background
+        && !demo
+        && let Err(e) = watch::start()
+    {
+        eprintln!("g502: the background part didn't start: {e}");
+    }
     let (w, h) = (1240.0, 760.0);
     let app = iced::application(move || App::new(set.clone(), Size::new(w, h), demo), App::update, App::view)
         .title("G502 Configurator")
@@ -265,7 +301,7 @@ pub fn run(demo: bool) -> iced::Result {
         .default_font(BODY)
         .antialiasing(true)
         .window(window::Settings { size: Size::new(w, h), min_size: Some(Size::new(660.0, 408.0)), exit_on_close_request: false, platform_specific: window::settings::PlatformSpecific { application_id: "g502".into(), ..Default::default() }, ..Default::default() });
-    FONTS.into_iter().fold(app, |a, f| a.font(f)).run()
+    FONTS.into_iter().fold(app, |a, f| a.font(f)).run().map_err(|e| e.to_string())
 }
 
 /// The room the menus leave, and how big the 648 by 540 frame around the mouse gets in it.
@@ -377,7 +413,8 @@ impl App {
         });
         let mouse = if self.demo { Subscription::run(worker::demo) } else { Subscription::run(worker::real) };
         let mut all = vec![keys, mouse.map(Message::News), window::close_requests().map(|_| Message::Close)];
-        if self.doc.by_game {
+        // The background part does it otherwise.
+        if self.doc.by_game && !self.set.background {
             all.push(Subscription::run(worker::front).map(Message::News));
         }
         if self.motion.moving.get() {
@@ -443,11 +480,28 @@ impl App {
                 self.search = s;
                 self.scroll.remove(&LIST);
             }
-            Message::Name(s) => self.name = s.chars().take(24).collect(),
+            Message::Name(s) => self.name = s.chars().take(if matches!(self.popup, Some(Popup::Run(..))) { 400 } else { 24 }).collect(),
             Message::Typed(s) => self.typed(&s),
             Message::Named => {
                 self.finish_typing();
-                self.close_popup();
+                if matches!(self.popup, Some(Popup::Run(..))) {
+                    task = self.pick_row(0);
+                } else {
+                    self.close_popup();
+                }
+            }
+            Message::Wrote(done) => match done {
+                Some(Ok(())) => self.say("Saved to the file"),
+                Some(Err(e)) => self.say(format!("The file isn't saved: {e}")),
+                None => {}
+            },
+            Message::Loaded(slot, Some(text)) => self.load_profile(slot, text),
+            Message::Loaded(_, None) => {}
+            Message::AtLogin(on, done) => {
+                if let Err(e) = done {
+                    self.set.login = !on;
+                    self.say(format!("Start at login didn't change: {e}"));
+                }
             }
         }
         if self.set.size != before.size {
@@ -519,13 +573,18 @@ impl App {
             News::Found { memory, slot, level, firmware, backup } => {
                 self.load = WHOLE;
                 // Changes made while it was unplugged stay, unless something else changed the mouse.
-                let keep = !std::mem::take(&mut self.reload) && (std::mem::take(&mut self.broken) || self.mem.as_ref() == Some(&memory));
+                let reload = std::mem::take(&mut self.reload);
+                let keep = !reload && (std::mem::take(&mut self.broken) || self.mem.as_ref() == Some(&memory));
                 if !keep {
-                    let doc = memory.read(&self.doc.macros);
+                    let mut doc = memory.read(&self.doc.macros);
+                    // After everything was put back, what this app added is gone as well.
+                    if !reload {
+                        self.kept.dress(&mut doc);
+                    }
                     self.doc = Doc { games: std::mem::take(&mut self.doc.games), by_game: self.doc.by_game, ..doc };
                     self.undo.clear();
                     self.redo.clear();
-                    (self.dirty, self.popup, self.typing) = (None, None, None);
+                    (self.dirty, self.popup, self.typing) = ((reload && self.kept.has_extras()).then(Instant::now), None, None);
                     self.cur = self.doc.in_slot(slot).unwrap_or(0);
                     self.settle();
                 }
@@ -609,7 +668,7 @@ impl App {
         if busy || !self.dirty.is_some_and(|d| now || d.elapsed() >= Duration::from_secs(1)) {
             return;
         }
-        let keep = State { macros: self.doc.macros.clone(), games: self.doc.games.clone(), by_game: self.doc.by_game };
+        let keep = State::of(&self.doc);
         if !self.demo && keep != self.kept {
             if let Err(e) = keep.save() {
                 self.say(format!("Macros and games aren't saved: {e}"));
@@ -711,26 +770,96 @@ impl App {
         g[0].1.insert(5, Act::Macro(DOUBLE.into()));
         g.splice(4..4, codes::key_groups().map(|(n, all)| (n, all.into_iter().map(Act::Code).collect())));
         g.push(("Macros", self.doc.macros.iter().map(|m| Act::Macro(m.name.clone())).collect()));
+        let mut runs: Vec<Act> = Vec::new();
+        for a in self.doc.profiles.iter().flat_map(|p| &p.binds).flatten() {
+            if matches!(a, Act::Run(..)) && !runs.contains(a) {
+                runs.push(a.clone());
+            }
+        }
+        // This one stands for any other.
+        runs.push(Act::Run(String::new(), String::new()));
+        g.push(("Apps and commands", runs));
         g.push((OFF, vec![Act::Code(codes::OFF)]));
         g
     }
 
-    fn bind(&mut self, button: Option<u8>, act: Act) {
-        let Some(button) = button else { return self.say("Choose a button first") };
+    fn bind(&mut self, button: Option<u8>, act: Act) -> Task<Message> {
+        let Some(button) = button else {
+            self.say("Choose a button first");
+            return Task::none();
+        };
         let (bank, b) = (self.bank, button as usize);
         let mut test = self.doc.clone();
         test.bind(self.cur, bank, b, act.clone());
         if !test.profiles[self.cur].can_click() {
-            return self.say("One button has to stay Left click");
+            self.say("One button has to stay Left click");
+            return Task::none();
         }
         self.sel = Some(button);
+        if act == Act::Run(String::new(), String::new()) {
+            return self.show_popup(Popup::Run(button, apps::installed()));
+        }
+        let runs = matches!(act, Act::Run(..));
         self.edit(|d, p| d.bind(p, bank, b, act));
+        if runs { self.needs_background() } else { Task::none() }
+    }
+
+    /// Asks for the background part if what was just chosen can't work without it.
+    fn needs_background(&mut self) -> Task<Message> {
+        if self.set.background { Task::none() } else { self.show_popup(Popup::Background) }
+    }
+
+    /// Turns the background part on or off. It sees the settings change and quits by itself.
+    fn keep_running(&mut self, on: bool) -> Task<Message> {
+        self.set.background = on;
+        if on && !self.demo {
+            // It reads them when it starts.
+            if let Err(e) = self.set.save().and_then(|()| watch::start()) {
+                self.set.background = false;
+                self.say(format!("It didn't start: {e}"));
+            }
+        }
+        if !on && self.set.login { self.start_at_login(false) } else { Task::none() }
+    }
+    fn start_at_login(&mut self, on: bool) -> Task<Message> {
+        self.set.login = on;
+        if self.demo {
+            return Task::none();
+        }
+        Task::perform(async move { watch::at_login(on) }, move |done| Message::AtLogin(on, done))
+    }
+
+    fn save_profile(&self) -> Task<Message> {
+        let (text, name) = (setup::write(&self.doc, self.cur), format!("{}.json", self.doc.profiles[self.cur].name.replace('/', "-")));
+        let ask = rfd::AsyncFileDialog::new().set_title("Save profile").set_file_name(name).add_filter("G502 profile", &["json"]);
+        Task::perform(async move { Some(std::fs::write(ask.save_file().await?.path(), text).map_err(|e| e.to_string())) }, Message::Wrote)
+    }
+    fn find_profile(&self) -> Task<Message> {
+        let slot = self.doc.profiles[self.cur].slot;
+        let ask = rfd::AsyncFileDialog::new().set_title("Load profile").add_filter("G502 profile", &["json"]);
+        let read = |path: &std::path::Path| match std::fs::metadata(path) {
+            Ok(m) if m.len() > 1_000_000 => Err("That file is too big for a profile".into()),
+            _ => std::fs::read_to_string(path).map_err(|e| format!("The file can't be read: {e}")),
+        };
+        Task::perform(async move { Some(read(ask.pick_file().await?.path())) }, move |text| Message::Loaded(slot, text))
+    }
+    fn load_profile(&mut self, slot: usize, text: Result<String, String>) {
+        let Some(i) = self.doc.in_slot(slot) else { return };
+        let mut new = self.doc.clone();
+        match text.and_then(|t| setup::read(&t, &mut new, i)) {
+            Ok(left) => {
+                self.edit(|d, _| *d = new);
+                self.go(i);
+                self.say(if left > 0 { "Loaded, without the commands in it" } else { "Loaded" });
+            }
+            Err(why) => self.say(why),
+        }
     }
 
     /// The key or shortcut that was asked for.
     fn taken(&mut self, code: Code) {
         match self.capture.take() {
-            Some(Take::Button) => self.bind(self.sel, Act::Code(code)),
+            Some(Take::Button) => drop(self.bind(self.sel, Act::Code(code))),
             Some(Take::Step) => self.add_step(Step::Press(code, TAP)),
             None => {}
         }
@@ -815,7 +944,7 @@ impl App {
 
     fn show_popup(&mut self, p: Popup) -> Task<Message> {
         self.motion.forget("popup");
-        let named = matches!(p, Popup::Profile | Popup::Macro);
+        let named = p.named();
         self.name = match p {
             Popup::Profile => self.doc.profiles[self.cur].name.clone(),
             Popup::Macro => self.doc.macros[self.mac].name.clone(),
@@ -947,7 +1076,7 @@ impl App {
         self.over = over;
         if let Some((action, _)) = self.drag.take() {
             if let Some(Id::Button(b) | Id::Tag(b)) = over {
-                self.bind(Some(b), action);
+                return self.bind(Some(b), action);
             }
             return Task::none();
         }
@@ -1000,12 +1129,22 @@ impl App {
             Id::Fold(f) => self.fold = if self.fold == Some(f) { None } else { Some(f) },
             Id::Act(g, i) => {
                 let action = self.groups()[g].1[i].clone();
-                self.bind(self.sel, action);
+                return self.bind(self.sel, action);
             }
             Id::Capture => self.capture = Some(Take::Button),
             Id::AllLabels => self.set.all_labels = !self.set.all_labels,
             Id::Zone(z) => self.zone = z,
-            Id::Fx(f) => self.relight(|l| l.fx = Fx::ALL[f]),
+            Id::Fx(f) => {
+                let (fx, (program, package)) = (Fx::ALL[f], follow::needs(Fx::ALL[f]));
+                if fx.follows() && !follow::has(program) {
+                    self.say(format!("Install {package} for that"));
+                    return Task::none();
+                }
+                self.relight(|l| l.fx = fx);
+                if fx.follows() {
+                    return self.needs_background();
+                }
+            }
             Id::Rate(r) => self.edit(|d, p| d.profiles[p].rate = RATES[r]),
             Id::AddLevel => {
                 let mut new = None;
@@ -1034,12 +1173,21 @@ impl App {
             Id::Record => (self.recording, self.changed, self.step) = (Some(Instant::now()), false, None),
             Id::Step(i) => self.step = if self.step == Some(i) { None } else { Some(i) },
             Id::AddStep => return self.show_popup(Popup::AddStep),
-            Id::DropStep => self.edit_macro(|m, s| drop(s.map(|s| m.steps.remove(s)))),
+            Id::DropStep => self.edit_macro(|m, s| {
+                if let Some(s) = s {
+                    m.steps.remove(s);
+                }
+            }),
             Id::Shorter => self.change_wait(-10),
             Id::Longer => self.change_wait(10),
             Id::Game(i) => return self.show_popup(Popup::Game(i)),
             Id::AddGame => return self.show_popup(Popup::AddGame(open_windows())),
-            Id::ByGame => self.edit(|d, _| d.by_game = !d.by_game),
+            Id::ByGame => {
+                self.edit(|d, _| d.by_game = !d.by_game);
+                if self.doc.by_game {
+                    return self.needs_background();
+                }
+            }
             Id::Accent(a) => self.set.accent = a,
             Id::Ground(g) => self.set.ground = g,
             Id::Size(s) => self.set.size = SIZES[s],
@@ -1049,7 +1197,10 @@ impl App {
                 self.set.open.retain(|&o| o != m);
             }
             Id::Reopen => self.set.reopen = !self.set.reopen,
-            Id::Reset => self.set = Settings::default(),
+            Id::Background => return self.keep_running(!self.set.background),
+            Id::Login => return self.start_at_login(!self.set.login),
+            // How the app looks, not what it does.
+            Id::Reset => self.set = Settings { background: self.set.background, login: self.set.login, ..Settings::default() },
             Id::Factory => {
                 if let Some(m) = self.mem.clone() {
                     self.edit(|d, p| d.profiles[p] = m.factory_profile(d.profiles[p].slot));
@@ -1065,7 +1216,7 @@ impl App {
                 self.say("Copied");
                 return iced::clipboard::write(App::command());
             }
-            Id::Row(i) => self.pick_row(i),
+            Id::Row(i) => return self.pick_row(i),
             Id::Level(i) => {
                 self.level = i;
                 return self.type_in(id, self.doc.profiles[self.cur].dpi[i].to_string());
@@ -1113,6 +1264,7 @@ impl App {
                 if self.doc.profiles.len() < MAX_PROFILES {
                     r.push("Copy profile".to_string());
                 }
+                r.extend(["Save to a file".to_string(), "Load from a file".into()]);
                 if self.doc.profiles.len() > 1 {
                     r.push("Delete profile".to_string());
                 }
@@ -1123,11 +1275,17 @@ impl App {
             Some(Popup::AddGame(w)) if w.is_empty() => vec!["No windows are open".into()],
             Some(Popup::AddGame(w)) => w.iter().map(|w| w.1.clone()).collect(),
             Some(Popup::Game(_)) => self.doc.profiles.iter().map(|p| p.name.clone()).chain(["Remove game".into()]).collect(),
+            Some(Popup::Run(_, all)) => {
+                let (typed, find) = (self.name.trim(), self.name.trim().to_lowercase());
+                let line = (!typed.is_empty()).then(|| format!("Run “{typed}”"));
+                all.iter().filter(|a| a.0.to_lowercase().contains(&find)).map(|a| a.0.clone()).take(APPS - usize::from(line.is_some())).chain(line).collect()
+            }
+            Some(Popup::Background) => vec!["Keep it running".into(), "Not now".into()],
             None => Vec::new(),
         }
     }
 
-    fn pick_row(&mut self, i: usize) {
+    fn pick_row(&mut self, i: usize) -> Task<Message> {
         let row = self.rows().get(i).cloned().unwrap_or_default();
         match self.popup.clone() {
             Some(Popup::Profile) if row.starts_with("Copy") => {
@@ -1138,6 +1296,25 @@ impl App {
                     at = d.copy_profile(p, Some(name));
                 });
                 self.cur = at.unwrap_or(self.cur);
+            }
+            Some(Popup::Profile) if row.ends_with("a file") => {
+                self.close_popup();
+                return if row.starts_with("Save") { self.save_profile() } else { self.find_profile() };
+            }
+            Some(Popup::Run(button, all)) => {
+                let typed = self.name.trim().to_string();
+                // The last row is what was typed.
+                let act = match all.iter().find(|a| a.0 == row).filter(|_| typed.is_empty() || i + 1 < self.rows().len()) {
+                    Some((name, run)) => Act::Run(name.clone(), run.clone()),
+                    None if typed.is_empty() => return Task::none(),
+                    None => Act::Run(typed.clone(), typed),
+                };
+                self.popup = None;
+                return self.bind(Some(button), act);
+            }
+            Some(Popup::Background) => {
+                self.popup = None;
+                return if i == 0 { self.keep_running(true) } else { Task::none() };
             }
             Some(Popup::Profile) => self.edit(|d, p| d.remove_profile(p)),
             Some(Popup::Macro) => {
@@ -1161,6 +1338,7 @@ impl App {
             None => {}
         }
         self.popup = None;
+        Task::none()
     }
 
     /// Keeps a key going down or up, and how long it took since the last.
@@ -1326,7 +1504,7 @@ impl App {
             pin(container(input).width(r.width)).x(r.x).y(r.y).into()
         };
         all.push(field(self.search_at(), "search", "Search actions", &self.search, Message::Search, false));
-        all.push(field(self.name_at(), "name", "Name", &self.name, Message::Name, false));
+        all.push(field(self.name_at(), "name", if matches!(self.popup, Some(Popup::Run(..))) { "App or command" } else { "Name" }, &self.name, Message::Name, false));
         all.push(field(self.typing_at(), "typed", "", self.typing.as_ref().map_or("", |t| &t.1), Message::Typed, true));
         stack(all).width(Fill).height(Fill).into()
     }

@@ -15,11 +15,13 @@ pub const BUTTONS: [&str; 11] =
 
 pub const OFF: &str = "Turned off";
 
-/// What a button does: something the mouse knows, or one of the macros by name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a button does: something the mouse knows, one of the macros by name, or something the background part does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Act {
     Code(Code),
     Macro(String),
+    /// An app or a command: what it's called, and the line that starts it.
+    Run(String, String),
 }
 
 impl Act {
@@ -27,26 +29,35 @@ impl Act {
         match self {
             Act::Code(c) => codes::name(*c),
             Act::Macro(m) => m.clone(),
+            Act::Run(name, _) if name.is_empty() => "Choose an app or command".into(),
+            Act::Run(name, _) => name.clone(),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Fx {
     Off,
     Fixed,
     Breathe,
     Cycle,
+    /// These two are done by the background part; the mouse stores a fixed colour.
+    Screen,
+    Music,
 }
 
 impl Fx {
-    pub const ALL: [Fx; 4] = [Fx::Off, Fx::Fixed, Fx::Breathe, Fx::Cycle];
+    pub const ALL: [Fx; 6] = [Fx::Off, Fx::Fixed, Fx::Breathe, Fx::Cycle, Fx::Screen, Fx::Music];
 
     pub fn name(self) -> &'static str {
-        ["Off", "Fixed", "Breathe", "Cycle"][self as usize]
+        ["Off", "Fixed", "Breathe", "Cycle", "Screen", "Music"][self as usize]
     }
     pub fn has_colour(self) -> bool {
-        matches!(self, Fx::Fixed | Fx::Breathe)
+        matches!(self, Fx::Fixed | Fx::Breathe | Fx::Music)
+    }
+    /// Needs the background part.
+    pub fn follows(self) -> bool {
+        matches!(self, Fx::Screen | Fx::Music)
     }
     /// A speed, and a brightness apart from the colour.
     pub fn moves(self) -> bool {
@@ -54,7 +65,7 @@ impl Fx {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Light {
     pub fx: Fx,
     /// Hue, saturation and value, each 0 to 1.
@@ -64,7 +75,7 @@ pub struct Light {
     pub bright: u8,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     /// Which of the mouse's five places it's in.
     pub slot: usize,

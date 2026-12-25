@@ -85,7 +85,7 @@ fn cover(shape: &[Point], (x0, y0, w, h): (usize, usize, usize, usize)) -> Vec<f
             })
             .collect();
         xs.sort_by(f32::total_cmp);
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             for x in pair[0].max(0.0) as usize..(pair[1].ceil().max(0.0) as usize).min(w) {
                 let part = (pair[1].min(x as f32 + 1.0) - pair[0].max(x as f32)).max(0.0);
                 out[row / SUB * w + x] += part / SUB as f32;

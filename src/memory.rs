@@ -148,6 +148,8 @@ impl Memory {
             store(p, &mut s, |a| match a {
                 Act::Code(c) => *c,
                 Act::Macro(m) => at.get(m).copied().unwrap_or(OFF),
+                // The mouse does nothing then; the background part sees the press.
+                Act::Run(..) => OFF,
             });
             seal(&mut s);
             new.sectors[p.slot + 1] = s;
@@ -344,7 +346,7 @@ pub fn light_bytes(l: Light) -> LightBytes {
     let percent = if l.bright >= 100 { 0 } else { l.bright };
     match l.fx {
         Fx::Off => [0; 11],
-        Fx::Fixed => [1, r, g, b, 0, 0, 0, 0, 0, 0, 0],
+        Fx::Fixed | Fx::Screen | Fx::Music => [1, r, g, b, 0, 0, 0, 0, 0, 0, 0],
         Fx::Breathe => [0x0a, r, g, b, hi, lo, 0, percent, 0, 0, 0],
         Fx::Cycle => [3, 0, 0, 0, 0, 0, hi, lo, percent, 0, 0],
     }

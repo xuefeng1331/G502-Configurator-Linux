@@ -227,6 +227,7 @@ impl Pen {
             self.put(op);
         }
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn words(&mut self, s: impl Into<String>, x: f32, y: f32, size: f32, font: Font, color: Color, side: Side) {
         let color = self.faded(Color { a: color.a * self.ink, ..color });
         if color.a > 0.003 {

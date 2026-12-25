@@ -7,7 +7,7 @@ use iced::{Color, Font, Point, Rectangle, Vector};
 
 use super::draw::{BODY, BOLD, MEDIUM, Pen, Scene, Side, bounds, cut, fit, lean, rect, square, width, wrap};
 use super::motion::{ENTER, FAST, GLIDE, Motion, SOFT};
-use super::{ACCENTS, App, GROUNDS, Id, LIST, Link, NEWS, PAGE, Popup, STEPS, Take, area, frame};
+use super::{ACCENTS, APPS, App, GROUNDS, Id, LIST, Link, NEWS, PAGE, Popup, STEPS, Take, area, frame};
 use crate::codes;
 use crate::model::{Act, BUTTONS, Fx, MAX_LEVELS, MAX_PROFILES, Play, RATES, Step, dpi_at, rgb_of};
 use crate::picture::{lamp_area, shape};
@@ -38,6 +38,8 @@ const LABELS: [([f32; 2], [f32; 2], Way); 11] = [
 ];
 /// What the loading screen names: each part of the mouse and where it ends.
 const PARTS: [(&str, usize); 4] = [("Mouse", 1), ("Profiles", 7), ("Macros", 17), ("Factory settings", WHOLE)];
+/// Over the question whether the background part should run.
+const NEEDS: &str = "That needs the app to keep running";
 const TAN: f32 = 0.554;
 const RED: Color = Color::from_rgb8(0xE2, 0x4B, 0x3C);
 
@@ -111,7 +113,7 @@ impl App {
     }
     /// Where the name field goes in the list under a profile or a macro.
     pub fn name_at(&self) -> Option<Rectangle> {
-        matches!(self.popup, Some(Popup::Profile | Popup::Macro)).then(|| {
+        self.popup.as_ref().is_some_and(Popup::named).then(|| {
             let r = self.popup_at();
             rect(r.x + 10.0, r.y + 10.0, r.width - 20.0, 38.0)
         })
@@ -146,20 +148,34 @@ impl App {
     /// The list that's open: beside what opened it, inside the window.
     fn popup_at(&self) -> Rectangle {
         let rows = self.rows();
-        let named = matches!(self.popup, Some(Popup::Profile | Popup::Macro));
-        let w = rows.iter().map(|r| width(r, 15.0, BODY)).fold(170.0, f32::max).min(380.0) + 48.0;
-        let h = rows.len() as f32 * 36.0 + 20.0 + if named { 46.0 } else { 0.0 };
+        let (mut w, mut n) = (rows.iter().map(|r| width(r, 15.0, BODY)).fold(170.0, f32::max).min(380.0) + 48.0, rows.len());
+        match self.popup {
+            // It stays as it is while someone types.
+            Some(Popup::Run(..)) => (w, n) = (340.0, APPS),
+            Some(Popup::Background) => w = width(NEEDS, 15.0, BOLD) + 44.0,
+            _ => {}
+        }
+        let h = n as f32 * 36.0 + 20.0 + self.popup_head();
         let near = match &self.popup {
             Some(Popup::Profile) => Some(self.tabs().0[self.cur]),
             Some(Popup::Macro) => self.spot(Id::Macro(self.mac)),
             Some(Popup::AddStep) => self.spot(Id::AddStep),
             Some(Popup::AddGame(_)) => self.spot(Id::AddGame),
             Some(Popup::Game(g)) => self.spot(Id::Game(*g)),
-            None => None,
+            Some(Popup::Run(b, _)) => self.spot(Id::Button(*b)),
+            Some(Popup::Background) | None => None,
         }
-        .unwrap_or(rect(self.size.width / 2.0, self.size.height / 2.0, 0.0, 0.0));
+        .unwrap_or(rect((self.size.width - w) / 2.0, (self.size.height + h) / 2.0, 0.0, 0.0));
         let y = if near.y < self.size.height / 2.0 { near.y + near.height + 8.0 } else { near.y - h - 8.0 };
-        rect(near.x.min(self.size.width - w - 14.0).max(14.0), y, w, h)
+        rect(near.x.min(self.size.width - w - 14.0).max(14.0), y.min(self.size.height - h - 14.0).max(14.0), w, h)
+    }
+    /// The room over a list's rows, for its text field or its question.
+    fn popup_head(&self) -> f32 {
+        match &self.popup {
+            Some(p) if p.named() => 46.0,
+            Some(Popup::Background) => 40.0,
+            _ => 0.0,
+        }
     }
     fn spot(&self, id: Id) -> Option<Rectangle> {
         self.scene.hit(&id).map(|h| bounds(&h.shape))
@@ -397,7 +413,7 @@ impl Ui<'_> {
     fn bar(&mut self) {
         let app = self.app;
         let all: Vec<Menu> = Menu::ALL.into_iter().filter(|&m| app.set.bar[m as usize]).collect();
-                let widths: Vec<f32> = all.iter().map(|m| width(m.name(), 15.0, BOLD) + 68.0).collect();
+        let widths: Vec<f32> = all.iter().map(|m| width(m.name(), 15.0, BOLD) + 68.0).collect();
         let total: f32 = widths.iter().sum::<f32>() - 16.0 * all.len().saturating_sub(1) as f32;
         let mut x = (app.size.width - total) / 2.0;
         self.moved(Vector::ZERO, 1.0, true, |ui| {
@@ -503,6 +519,7 @@ impl Ui<'_> {
         let held = matches!(app.press, Some((Id::Board | Id::Hue | Id::Rgb(_) | Id::Bright, _)));
         let t = app.born.elapsed().as_secs_f32() / (f32::from(l.tenths) / 10.0);
         let runs = !self.m.still.get();
+        let follows = runs && l.fx.follows() && app.set.background;
         // On the mouse even dark colours glow, so the picture is brighter than the number.
         let [h, s, v] = l.hsv;
         let mut c = hsv(h, s, 0.25 + 0.75 * v.powf(0.3));
@@ -510,13 +527,16 @@ impl Ui<'_> {
         match l.fx {
             Fx::Off => strength = 0.0,
             Fx::Breathe if runs => strength *= 0.12 + 0.88 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos()),
+            // Nobody here knows what the screen shows or what plays, so these two only hint at it.
+            Fx::Screen if follows => c = hsv(((t * 0.3).fract() * 120.0).floor() / 120.0, 0.6, 1.0),
+            Fx::Music if follows => strength *= 0.25 + 0.75 * (t * 5.0).sin().powi(2),
             Fx::Cycle => c = hsv(if runs { (t.fract() * 120.0).floor() / 120.0 } else { 0.0 }, 0.85, 1.0),
             _ => {}
         }
-        if runs && l.fx.moves() && lit > 0.0 {
+        if (follows || runs && l.fx.moves()) && lit > 0.0 {
             self.m.slow.set(true);
         }
-        let ms = if held || l.fx.moves() { 0 } else { GLIDE };
+        let ms = if held || follows || l.fx.moves() { 0 } else { GLIDE };
         let f = |k: usize, v: f32| self.m.fade(("lamp", z, k), v, ms);
         let c = Color::from_rgb(f(0, c.r), f(1, c.g), f(2, c.b));
         let a = f(3, strength) * lit;
@@ -679,8 +699,8 @@ impl Ui<'_> {
         self.left("Lights", x, r.y + 29.0, 19.0, BOLD, self.k.ink);
         self.close(r.x + r.width - 29.0, r.y + 29.0, Id::Close(Menu::Lights));
         self.choice("zone", rect(x, r.y + 56.0, w, 36.0), &[(Id::Zone(0), "Both"), (Id::Zone(1), "Logo"), (Id::Zone(2), "DPI lights")], app.zone);
-        let cell = (w - 4.0) / 2.0;
-        let all: Vec<_> = Fx::ALL.iter().enumerate().map(|(i, f)| (rect(x + (i % 2) as f32 * (cell + 4.0), r.y + 104.0 + (i / 2) as f32 * 40.0, cell, 36.0), Id::Fx(i), f.name().to_string())).collect();
+        let cell = (w - 8.0) / 3.0;
+        let all: Vec<_> = Fx::ALL.iter().enumerate().map(|(i, f)| (rect(x + (i % 3) as f32 * (cell + 4.0), r.y + 104.0 + (i / 3) as f32 * 40.0, cell, 36.0), Id::Fx(i), f.name().to_string())).collect();
         self.group("fx", &all, l.fx as usize, false, BODY);
 
         // Only what this effect has. Each part makes room as it comes.
@@ -962,6 +982,9 @@ impl Ui<'_> {
         self.left("On the mouse", x, r.y + 14.0, 19.0, BOLD, self.k.ink);
         self.switch(rect(x, r.y + 34.0, 230.0, 36.0), Id::AllLabels, "Show all labels", app.set.all_labels);
         self.switch(rect(x, r.y + 76.0, 230.0, 36.0), Id::Reopen, "Reopen menus on start", app.set.reopen);
+        self.left("In the background", x, r.y + 140.0, 19.0, BOLD, self.k.ink);
+        self.switch(rect(x, r.y + 160.0, 230.0, 36.0), Id::Background, "Keep running", app.set.background);
+        self.come("login", app.set.background, Vector::ZERO, |ui| ui.switch(rect(x, r.y + 202.0, 230.0, 36.0), Id::Login, "Start at login", app.set.login));
     }
 
     fn hardware(&mut self, r: Rectangle) {
@@ -1102,12 +1125,15 @@ impl Ui<'_> {
         if app.popup.is_some() {
             let (r, p) = (app.popup_at(), self.m.arrives("popup", SOFT));
             let rows = app.rows();
-            let top = r.y + r.height - 10.0 - rows.len() as f32 * 36.0;
+            let top = r.y + 10.0 + app.popup_head();
             self.moved(Vector::ZERO, p, true, |ui| {
                 ui.pen.fill(cut(rect(r.x + 3.0, r.y + 5.0, r.width, r.height), 14.0), clear(Color::BLACK, 0.35));
                 ui.pen.fill(cut(r, 14.0), ui.k.plate2);
                 ui.pen.ring(cut(r, 14.0), 1.0, ui.k.plate3);
                 ui.pen.hit(Id::Panel(9), cut(r, 14.0), iced::mouse::Interaction::default());
+                if app.popup == Some(Popup::Background) {
+                    ui.left(NEEDS, r.x + 22.0, r.y + 29.0, 15.0, BOLD, ui.k.ink);
+                }
                 let plain = matches!(&app.popup, Some(Popup::AddGame(w)) if w.is_empty());
                 for (i, s) in rows.iter().enumerate() {
                     let b = rect(r.x + 10.0, top + i as f32 * 36.0, r.width - 20.0, 36.0);
