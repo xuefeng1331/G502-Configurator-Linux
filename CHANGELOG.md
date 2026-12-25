@@ -17,4 +17,4 @@
 - Click the background to let go of the chosen button.
 - Undo and Redo for every change.
 - Bring back a profile's factory settings, or the whole backup, in Settings.
-- Settings for colours, size, motion and which menus the bar shows. The mouse stays in view and shows each change.
+- Settings for colours, size, motion and which menus the bar shows, in a small popup under its button. Click beside it to close it.

@@ -88,26 +88,55 @@ fn it_starts_with_only_the_mouse() {
 #[test]
 fn nothing_overlaps_with_everything_open_at_any_size() {
     for size in [SMALLEST, USUAL, Size::new(1515.0, 820.0), Size::new(1894.0, 1026.0), Size::new(1100.0, 1400.0)] {
-        for page in [false, true] {
-            let mut a = app(size);
-            a.set.all_labels = true;
-            for m in [Menu::Buttons, Menu::Lights, Menu::Dpi] {
-                a.tap(Id::Menu(m));
-            }
-            if page {
-                a.tap(Id::Gear);
-            }
-            let find = |f: fn(&Id) -> bool| a.scene.hits.iter().filter(move |h| f(&h.id)).map(|h| (h.id, draw::bounds(&h.shape))).collect::<Vec<_>>();
-            let (tags, panels) = (find(|i| matches!(i, Id::Tag(_))), find(|i| matches!(i, Id::Panel(3..=6))));
-            assert_eq!(tags.len(), 11);
-            let all = [tags, panels].concat();
-            for (i, a) in all.iter().enumerate() {
-                assert!(a.1.x >= 0.0 && a.1.y >= 70.0 && a.1.x + a.1.width <= size.width && a.1.y + a.1.height <= size.height, "{a:?} leaves {size:?}");
-                for b in &all[i + 1..] {
-                    assert!(a.1.shrink(1.0).intersection(&b.1.shrink(1.0)).is_none(), "{a:?} over {b:?} at {size:?}");
-                }
+        let mut a = app(size);
+        a.set.all_labels = true;
+        for m in [Menu::Buttons, Menu::Lights, Menu::Dpi] {
+            a.tap(Id::Menu(m));
+        }
+        let find = |f: fn(&Id) -> bool| a.scene.hits.iter().filter(move |h| f(&h.id)).map(|h| (h.id, draw::bounds(&h.shape))).collect::<Vec<_>>();
+        let (tags, panels) = (find(|i| matches!(i, Id::Tag(_))), find(|i| matches!(i, Id::Panel(3..=5))));
+        assert_eq!(tags.len(), 11);
+        let all = [tags, panels].concat();
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.1.x >= 0.0 && a.1.y >= 70.0 && a.1.x + a.1.width <= size.width && a.1.y + a.1.height <= size.height, "{a:?} leaves {size:?}");
+            for b in &all[i + 1..] {
+                assert!(a.1.shrink(1.0).intersection(&b.1.shrink(1.0)).is_none(), "{a:?} over {b:?} at {size:?}");
             }
         }
+    }
+}
+
+#[test]
+fn settings_are_a_popup_over_what_was_there() {
+    for size in [SMALLEST, USUAL, Size::new(1111.0, 691.0), Size::new(1894.0, 1026.0)] {
+        let mut a = app(size);
+        for m in [Menu::Buttons, Menu::Lights, Menu::Dpi] {
+            a.tap(Id::Menu(m));
+        }
+        let place = |a: &App, id: Id| a.scene.hits.iter().find(|h| h.id == id).map(|h| draw::bounds(&h.shape));
+        let before = [Id::Button(0), Id::Panel(3), Id::Panel(4), Id::Panel(5)].map(|id| place(&a, id));
+        a.tap(Id::Gear);
+        assert_eq!([Id::Button(0), Id::Panel(3), Id::Panel(4), Id::Panel(5)].map(|id| place(&a, id)), before, "nothing makes room for it");
+        let r = place(&a, Id::Panel(6)).unwrap();
+        assert!(r.width < size.width / 2.0 && r.height < size.height * 0.6);
+        for tab in 0..5 {
+            a.tap(Id::Tab(tab));
+            // What came after the popup's own surface lies on it.
+            let from = a.scene.hits.iter().position(|h| h.id == Id::Panel(6)).unwrap();
+            for h in &a.scene.hits[from..] {
+                let b = draw::bounds(&h.shape);
+                assert!(b.x >= r.x && b.y >= r.y && b.x + b.width <= r.x + r.width && b.y + b.height <= r.y + r.height, "{:?} leaves the popup at {size:?}", h.id);
+            }
+        }
+        a.tap(Id::Gear);
+        assert!(a.page.is_none(), "the button closes it too");
+        a.tap(Id::Gear);
+        let (doc, sel) = (a.doc.clone(), a.sel);
+        let p = a.middle(Id::Rate(0));
+        let _ = a.update(Message::Press(a.at(p), p));
+        let _ = a.update(Message::Release(a.at(p)));
+        assert_eq!((a.page, a.set.open.len(), a.sel), (None, 3, sel), "a click beside it only closes it");
+        assert!(a.doc == doc);
     }
 }
 
@@ -221,8 +250,8 @@ fn settings_change_the_bar_and_come_back() {
     a.tap(Id::Tab(4));
     a.tap(Id::Reset);
     assert!(a.scene.hit(&Id::Menu(Menu::Macros)).is_some());
-    a.tap(Id::Menu(Menu::Lights));
-    assert!(a.page.is_none() && a.set.open == [Menu::Lights]);
+    a.hit_key(Named::Escape, Modifiers::empty());
+    assert!(a.page.is_none());
 }
 
 #[test]
@@ -547,12 +576,12 @@ fn the_words_of_two_menus_never_mix() {
             }
             assert_eq!((seen[0], seen[50]), ([true, false], [false, true]));
         }
-        a.tap(Id::Menu(Menu::Buttons));
-        let _ = a.click(Id::Gear);
+        a.tap(Id::Gear);
+        let _ = a.click(Id::Tab(1));
         let start = a.motion.now.get();
         for ms in (0..=250).step_by(5) {
             let _ = a.update(Message::Frame(start + Duration::from_millis(ms)));
-            assert!(!(a.words().contains(&"Shortcuts") && a.words().contains(&"Highlight")), "{ms} ms after opening the settings");
+            assert!(!(a.words().contains(&"Highlight") && a.words().contains(&"In the bar")), "{ms} ms after changing the tab");
         }
     }
 }

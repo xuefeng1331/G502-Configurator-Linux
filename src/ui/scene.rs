@@ -1,4 +1,4 @@
-//! Draws the window: the mouse and its labels, the five menus, the settings page and what lies over them.
+//! Draws the window: the mouse and its labels, the five menus, the settings and what lies over them.
 
 use std::hash::Hash;
 
@@ -94,7 +94,7 @@ impl App {
     }
 
     fn is_open(&self, m: Menu) -> bool {
-        self.ready() && self.page.is_none() && self.set.open.contains(&m)
+        self.ready() && self.set.open.contains(&m)
     }
 
     fn strip_open(&self) -> bool {
@@ -119,6 +119,11 @@ impl App {
         let (id, _) = self.typing.as_ref()?;
         let r = self.spot(*id)?;
         Some(if *id == Id::Hex { r } else { rect(r.center_x() - 35.0, r.y, 70.0, r.height) })
+    }
+
+    /// Where the settings open: under their button.
+    pub fn page_at(&self) -> Rectangle {
+        Rectangle::new(Point::new(self.size.width - 10.0 - PAGE.width, 62.0), PAGE)
     }
 
     /// The profile tabs: where each is, and the end of the last.
@@ -171,11 +176,11 @@ impl App {
             ui.come(("menu", m), self.is_open(m), from, draw);
         }
         ui.come("strip", self.strip_open(), Vector::new(0.0, 32.0), |u| u.strip());
-        ui.pen.layer = 4;
-        ui.come("page", self.page.is_some(), Vector::new(-32.0, 0.0), |u| u.settings());
-        ui.pen.layer = 5;
         let p = ui.m.shown("gate", !self.ready());
         ui.moved(Vector::ZERO, p, true, |u| u.gate());
+        ui.pen.layer = 4;
+        ui.come("page", self.page.is_some(), Vector::new(0.0, -10.0), |u| u.settings());
+        ui.pen.layer = 5;
         ui.over();
         ui.pen.scene
     }
@@ -412,7 +417,7 @@ impl Ui<'_> {
 
     fn mouse(&mut self) {
         let app = self.app;
-        let (to, f) = frame(app.size, &app.set.open, app.page.is_some());
+        let (to, f) = frame(app.size, &app.set.open);
         let s = |k: &str, v: f32| self.m.slide(("frame", k), v, GLIDE);
         let (x, y, f) = (s("x", to.x), s("y", to.y), s("f", f));
         let k = 0.556 * f;
@@ -474,7 +479,7 @@ impl Ui<'_> {
         order.sort_by_key(|&b| (picking && app.sel == Some(b), target(b)));
         for b in order {
             let chosen = picking && app.sel == Some(b);
-            let shown = chosen || target(b) || app.drag.is_some() || ((picking || app.page.is_some()) && app.set.all_labels);
+            let shown = chosen || target(b) || app.drag.is_some() || ((picking || app.page == Some(1)) && app.set.all_labels);
             let p = self.m.shown(("label", b), shown);
             self.moved(Vector::ZERO, if p > 0.0 { 1.0 } else { 0.0 }, shown, |ui| ui.label(b, (x, y, f), p, chosen, app.drag.is_some() && target(b)));
         }
@@ -876,13 +881,22 @@ impl Ui<'_> {
 
     fn settings(&mut self) {
         let app = self.app;
-        let r = Rectangle { width: PAGE, ..area(app.size) };
+        let r = app.page_at();
+        self.pen.fill(cut(r + Vector::new(3.0, 5.0), 14.0), clear(Color::BLACK, 0.35));
         self.panel(r, 6);
+        self.pen.ring(cut(r, 14.0), 1.0, self.k.plate3);
+        // The tabs lean into each other and fill the whole line.
         let tabs = ["Look", "Menus", "Mouse", "What's new", "About"];
-        let all: Vec<_> = tabs.iter().enumerate().map(|(i, t)| (rect(r.x + 16.0, r.y + 28.0 + i as f32 * 46.0, 154.0, 40.0), Id::Tab(i), t.to_string())).collect();
+        let words = tabs.map(|t| width(t, 15.0, BOLD));
+        let air = (r.width - 36.0 + 4.0 * 14.0 - words.iter().sum::<f32>()) / 5.0;
+        let mut x = r.x + 18.0;
+        let all: Vec<_> = (0..5).map(|i| {
+            let b = rect(x, r.y + 16.0, words[i] + air, 36.0);
+            x += b.width - 14.0;
+            (b, Id::Tab(i), tabs[i].to_string())
+        }).collect();
         self.group("settings", &all, app.tab, true, BOLD);
-        self.button(rect(r.x + 24.0, r.y + r.height - 56.0, 96.0, 36.0), Id::Back, "Back", true);
-        let inner = rect(r.x + 200.0, r.y + 28.0, r.width - 224.0, r.height - 48.0);
+        let inner = rect(r.x + 18.0, r.y + 74.0, r.width - 36.0, r.height - 92.0);
         for (i, draw) in [(|u, r| u.look(r)) as fn(&mut Ui, Rectangle), |u, r| u.menus(r), |u, r| u.hardware(r), |u, r| u.news(r), |u, r| u.about(r)].into_iter().enumerate() {
             let on = app.tab == i;
             self.come(("tab page", i), on, Vector::new(0.0, if on { 10.0 } else { 0.0 }), |ui| draw(ui, inner));
@@ -930,12 +944,12 @@ impl Ui<'_> {
         let app = self.app;
         self.left("In the bar", r.x, r.y + 14.0, 19.0, BOLD, self.k.ink);
         for (i, m) in Menu::ALL.into_iter().enumerate() {
-            self.switch(rect(r.x, r.y + 40.0 + i as f32 * 42.0, 300.0, 36.0), Id::Bar(m), m.name(), app.set.bar[i]);
+            self.switch(rect(r.x, r.y + 34.0 + i as f32 * 42.0, 216.0, 36.0), Id::Bar(m), m.name(), app.set.bar[i]);
         }
-        let y = r.y + 280.0;
-        self.left("On the mouse", r.x, y + 14.0, 19.0, BOLD, self.k.ink);
-        self.switch(rect(r.x, y + 40.0, 300.0, 36.0), Id::AllLabels, "Show all labels", app.set.all_labels);
-        self.switch(rect(r.x, y + 82.0, 300.0, 36.0), Id::Reopen, "Reopen menus on start", app.set.reopen);
+        let x = r.x + 252.0;
+        self.left("On the mouse", x, r.y + 14.0, 19.0, BOLD, self.k.ink);
+        self.switch(rect(x, r.y + 34.0, 230.0, 36.0), Id::AllLabels, "Show all labels", app.set.all_labels);
+        self.switch(rect(x, r.y + 76.0, 230.0, 36.0), Id::Reopen, "Reopen menus on start", app.set.reopen);
     }
 
     fn hardware(&mut self, r: Rectangle) {

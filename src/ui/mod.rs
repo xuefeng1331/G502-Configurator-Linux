@@ -41,7 +41,7 @@ const FONTS: [&[u8]; 3] = [include_bytes!("../../assets/fonts/ChakraPetch-Regula
 /// Everything fits from here up. A smaller window shows it all smaller.
 const SMALLEST: Size = Size::new(1100.0, 680.0);
 /// How wide the settings are.
-const PAGE: f32 = 664.0;
+const PAGE: Size = Size::new(520.0, 356.0);
 
 /// Everything that can be pointed at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,7 +93,6 @@ pub enum Id {
     AddGame,
     ByGame,
     Tab(usize),
-    Back,
     Accent(usize),
     Ground(usize),
     Size(usize),
@@ -166,7 +165,7 @@ pub enum Popup {
     Macro,
 }
 
-/// The settings page with the changelog.
+/// The settings tab with the changelog.
 pub const NEWS_TAB: usize = 3;
 const UDEV: &str = include_str!("../../assets/70-g502.rules");
 
@@ -266,11 +265,10 @@ pub fn run(demo: bool) -> iced::Result {
 }
 
 /// The room the menus leave, and how big the 648 by 540 frame around the mouse gets in it.
-pub fn frame(size: Size, open: &[Menu], page: bool) -> (Rectangle, f32) {
+pub fn frame(size: Size, open: &[Menu]) -> (Rectangle, f32) {
     let area = area(size);
-    let open = if page { &[] } else { open };
-    let l = if page { PAGE + 8.0 } else if open.contains(&Menu::Buttons) { 270.0 } else { 0.0 };
-    let r = if page { 14.0 } else if open.contains(&Menu::Lights) { 298.0 } else { 0.0 };
+    let l = if open.contains(&Menu::Buttons) { 270.0 } else { 0.0 };
+    let r = if open.contains(&Menu::Lights) { 298.0 } else { 0.0 };
     let free = Rectangle { x: area.x + l, width: area.width - l - r, height: area.height - if open.iter().any(|m| m.at_bottom()) { 120.0 } else { 0.0 }, ..area };
     let f = (free.width / 648.0).min(free.height / 540.0).min(1.75);
     (Rectangle { x: free.x + (free.width - 648.0 * f) / 2.0, y: free.y + (free.height - 540.0 * f) / 2.0, width: 648.0 * f, height: 540.0 * f }, f)
@@ -757,7 +755,7 @@ impl App {
 
     /// In a small window, the menu opened first makes room for the newest.
     fn make_room(&mut self) {
-        while self.set.open.len() > 1 && frame(self.size, &self.set.open, false).1 < 0.7 {
+        while self.set.open.len() > 1 && frame(self.size, &self.set.open).1 < 0.7 {
             self.set.open.remove(0);
         }
     }
@@ -843,6 +841,11 @@ impl App {
         self.finish_typing();
         self.focus = None;
         self.changed = false;
+        if self.page.is_some() && !self.page_at().contains(at) {
+            // The press only closed the settings.
+            self.page = None;
+            return;
+        }
         if self.popup.is_some() && !matches!(id, Some(Id::Row(_) | Id::Panel(9))) {
             self.close_popup();
             // The press only closed the list.
@@ -853,7 +856,7 @@ impl App {
         // The background lets go of what's chosen.
         if id.is_none() {
             self.step = None;
-            if self.set.open.contains(&Menu::Buttons) && self.page.is_none() {
+            if self.set.open.contains(&Menu::Buttons) {
                 self.sel = None;
             }
         }
@@ -952,14 +955,13 @@ impl App {
                 self.page = Some(self.tab);
                 self.looked();
             }
-            Id::Back => self.page = None,
             Id::Tab(t) => {
                 self.tab = t;
                 self.page = Some(t);
                 self.scroll.remove(&NEWS);
                 self.looked();
             }
-            Id::Menu(m) => self.open(m, self.page.is_some() || !self.set.open.contains(&m)),
+            Id::Menu(m) => self.open(m, !self.set.open.contains(&m)),
             Id::Close(m) => self.open(m, false),
             Id::Button(b) | Id::Tag(b) => self.choose(b),
             Id::Lamp(z) => {
