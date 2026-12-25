@@ -332,12 +332,12 @@ impl canvas::Program<Message> for Hands {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 held.down = true;
                 let at = at?;
-                Some(Action::publish(Message::Press(self.scene.at(at).map(|h| h.id.clone()), at)).and_capture())
+                Some(Action::publish(Message::Press(self.scene.at(at).map(|h| h.id), at)).and_capture())
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if held.down => {
                 held.down = false;
                 let at = cursor.position_from(b.position()).unwrap_or(Point::new(-1.0, -1.0));
-                Some(Action::publish(Message::Release(self.scene.at(at).map(|h| h.id.clone()))))
+                Some(Action::publish(Message::Release(self.scene.at(at).map(|h| h.id))))
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let y = match delta {
@@ -346,9 +346,9 @@ impl canvas::Program<Message> for Hands {
                 };
                 Some(Action::publish(Message::Wheel(at?, y)).and_capture())
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) if held.down => cursor.position_from(b.position()).map(|p| Action::publish(Message::Drag(self.scene.at(p).map(|h| h.id.clone()), p))),
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if held.down => cursor.position_from(b.position()).map(|p| Action::publish(Message::Drag(self.scene.at(p).map(|h| h.id), p))),
             Event::Mouse(_) | Event::Window(window::Event::RedrawRequested(_)) => {
-                let over = at.and_then(|p| self.scene.at(p)).map(|h| h.id.clone());
+                let over = at.and_then(|p| self.scene.at(p)).map(|h| h.id);
                 (over != held.over).then(|| {
                     held.over.clone_from(&over);
                     Action::publish(Message::Hover(over))

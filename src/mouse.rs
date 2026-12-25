@@ -86,7 +86,7 @@ impl Mouse {
         let firmware = feature(FIRMWARE)?;
         (m.lights, m.profiles) = (feature(LIGHTS)?, feature(PROFILES)?);
         let f = m.ask(firmware, 1, &[0])?;
-        m.firmware = format!("{}{:02x}.{:02x}.{}", String::from_utf8_lossy(&f[1..4]).trim(), f[4], f[5], u16::from_str_radix(&format!("{:02x}{:02x}", f[6], f[7]), 10).unwrap_or(0));
+        m.firmware = format!("{}{:02x}.{:02x}.{}", String::from_utf8_lossy(&f[1..4]).trim(), f[4], f[5], format!("{:02x}{:02x}", f[6], f[7]).trim_start_matches('0'));
         // Its own profiles only work in its own mode; another program may have left the other one on.
         if m.ask(m.profiles, 2, &[])?[0] != 1 {
             m.ask(m.profiles, 1, &[1])?;

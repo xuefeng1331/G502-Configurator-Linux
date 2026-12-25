@@ -256,8 +256,7 @@ pub fn run(demo: bool) -> iced::Result {
         .scale_factor(|a: &App| a.scale)
         .default_font(BODY)
         .antialiasing(true)
-        .exit_on_close_request(false)
-        .window(window::Settings { size: Size::new(w, h), min_size: Some(Size::new(660.0, 408.0)), platform_specific: window::settings::PlatformSpecific { application_id: "g502".into(), ..Default::default() }, ..Default::default() });
+        .window(window::Settings { size: Size::new(w, h), min_size: Some(Size::new(660.0, 408.0)), exit_on_close_request: false, platform_specific: window::settings::PlatformSpecific { application_id: "g502".into(), ..Default::default() }, ..Default::default() });
     FONTS.into_iter().fold(app, |a, f| a.font(f)).run()
 }
 
