@@ -1,3 +1,5 @@
 target/
 reference/
 .superpowers/
+# Logitech's product picture: never publish it
+assets/mouse/*.png
