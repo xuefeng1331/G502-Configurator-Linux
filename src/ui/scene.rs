@@ -109,6 +109,13 @@ impl App {
         })
     }
 
+    /// Where the DPI field goes: over the chosen level's handle.
+    pub fn typing_at(&self) -> Option<Rectangle> {
+        self.typing.as_ref()?;
+        let r = self.spot(Id::Level(self.level))?;
+        Some(rect(r.center_x() - 35.0, r.y, 70.0, r.height))
+    }
+
     /// The profile tabs: where each is, and the end of the last.
     fn tabs(&self) -> (Vec<Rectangle>, f32) {
         let mut x = 10.0 + width("G502 Configurator", 19.0, BOLD) + 34.0;

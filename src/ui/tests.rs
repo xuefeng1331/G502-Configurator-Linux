@@ -145,6 +145,33 @@ fn one_drag_on_a_slider_is_one_undo_step() {
 }
 
 #[test]
+fn a_dpi_level_can_be_typed() {
+    let mut a = app(USUAL);
+    a.tap(Id::Menu(Menu::Dpi));
+    let dpi = |a: &App| a.doc.profiles[a.cur].dpi.clone();
+    a.tap(Id::Level(0));
+    assert_eq!(a.typing.as_deref(), Some("800"));
+    let _ = a.update(Message::Dpi("1a630".into()));
+    assert_eq!(a.typing.as_deref(), Some("1630"));
+    let _ = a.update(Message::Named);
+    assert_eq!((dpi(&a), a.level, a.undo.len()), (vec![1200, 1650], 1, 1), "snaps to 50 and stays in order");
+    a.tap(Id::Level(0));
+    let _ = a.update(Message::Dpi("400".into()));
+    a.hit_key(Named::Escape, Modifiers::empty());
+    assert_eq!((dpi(&a), a.set.open.len()), (vec![1200, 1650], 1), "Esc only leaves the field");
+    a.tap(Id::Level(0));
+    let _ = a.update(Message::Dpi("1650".into()));
+    a.tap(Id::Rate(0));
+    assert!(dpi(&a) == [1200, 1650] && a.toast.is_some(), "two levels are never the same");
+    a.tap(Id::Level(1));
+    let _ = a.update(Message::Dpi("99999".into()));
+    a.tap(Id::Rate(1));
+    assert_eq!(dpi(&a), [1200, 25_600], "clicking elsewhere keeps it");
+    a.drag_to(Id::Level(0), Id::Level(1));
+    assert!(a.typing.is_none(), "a drag isn't a click");
+}
+
+#[test]
 fn bottom_menus_take_turns_and_escape_closes_the_last() {
     let mut a = app(USUAL);
     for m in [Menu::Lights, Menu::Dpi, Menu::Macros, Menu::Games] {

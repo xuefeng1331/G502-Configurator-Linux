@@ -115,6 +115,8 @@ pub enum Message {
     Key(Key, Modifiers, bool),
     Search(String),
     Name(String),
+    /// A DPI value being typed.
+    Dpi(String),
     Named,
 }
 
@@ -156,6 +158,8 @@ pub struct App {
     /// This press already made its undo step.
     changed: bool,
     pub popup: Option<Popup>,
+    /// What's typed so far for the chosen DPI level.
+    pub typing: Option<String>,
     /// The open settings tab.
     pub page: Option<usize>,
     pub tab: usize,
@@ -224,6 +228,7 @@ impl App {
             drag: None,
             changed: false,
             popup: None,
+            typing: None,
             page: None,
             tab: 0,
             scroll: HashMap::new(),
@@ -313,7 +318,11 @@ impl App {
                 self.scroll.remove(&LIST);
             }
             Message::Name(s) => self.name = s.chars().take(24).collect(),
-            Message::Named => self.close_popup(),
+            Message::Dpi(s) => self.typing = Some(s.chars().filter(char::is_ascii_digit).take(5).collect()),
+            Message::Named => {
+                self.finish_typing();
+                self.close_popup();
+            }
         }
         if self.set.size != before.size {
             self.rescale();
@@ -370,6 +379,7 @@ impl App {
             to.push((std::mem::replace(&mut self.doc, doc), self.cur));
             self.cur = cur;
             self.popup = None;
+            self.typing = None;
             self.settle();
         }
     }
@@ -463,7 +473,21 @@ impl App {
         if named { iced::widget::operation::focus("name").chain(iced::widget::operation::select_all("name")) } else { Task::none() }
     }
 
+    /// Sets the chosen level to what was typed.
+    fn finish_typing(&mut self) {
+        let Some(v) = self.typing.take().and_then(|s| s.parse::<f32>().ok()).map(crate::model::step_dpi) else { return };
+        let i = self.level;
+        if self.doc.profiles[self.cur].dpi.iter().enumerate().any(|(j, &d)| j != i && d == v) {
+            return self.say(format!("There is already a level at {v}"));
+        }
+        let mut to = i;
+        self.edit(|d, p| to = d.profiles[p].move_level(i, v));
+        self.level = to;
+    }
+
     fn pressed(&mut self, id: Option<Id>, at: Point) {
+        self.press = None;
+        self.finish_typing();
         self.focus = None;
         self.changed = false;
         if self.popup.is_some() && !matches!(id, Some(Id::Row(_) | Id::Panel(9))) {
@@ -536,6 +560,8 @@ impl App {
             return Task::none();
         }
         match (press, over) {
+            // A press that moved or added the level isn't a click on it.
+            (Some((Id::Level(_), _)), _) if self.changed => Task::none(),
             (Some((a, _)), Some(b)) if a == b => self.click(a),
             _ => Task::none(),
         }
@@ -631,7 +657,12 @@ impl App {
             Id::Reopen => self.set.reopen = !self.set.reopen,
             Id::Reset => self.set = Settings::default(),
             Id::Row(i) => self.pick_row(i),
-            Id::Rail | Id::Level(_) | Id::Board | Id::Hue | Id::Speed | Id::Bright | Id::Panel(_) => {}
+            Id::Level(i) => {
+                self.level = i;
+                self.typing = Some(self.doc.profiles[self.cur].dpi[i].to_string());
+                return iced::widget::operation::focus("dpi").chain(iced::widget::operation::select_all("dpi"));
+            }
+            Id::Rail | Id::Board | Id::Hue | Id::Speed | Id::Bright | Id::Panel(_) => {}
         }
         Task::none()
     }
@@ -752,7 +783,7 @@ impl App {
         }
         match named {
             Some(Named::Escape) => {
-                if self.popup.take().is_some() || self.drag.take().is_some() {
+                if self.typing.take().is_some() || self.popup.take().is_some() || self.drag.take().is_some() {
                     self.press = None;
                     self.motion.forget("popup");
                 } else if self.page.is_some() {
@@ -765,6 +796,7 @@ impl App {
                 self.focus = None;
             }
             Some(Named::Tab) => {
+                self.finish_typing();
                 self.next(mods.shift());
                 return iced::widget::operation::focus("nothing");
             }
@@ -826,11 +858,11 @@ impl App {
         let mut all: Vec<Element<'_, Message>> = (0..LAYERS).map(sheet).collect();
         all.push(canvas(Hands { scene: self.scene.clone(), dragging: self.drag.is_some() }).width(Fill).height(Fill).into());
         // Real text fields, so the input method, selecting and pasting work in them.
-        let field = |at: Option<Rectangle>, id: &'static str, hint: &'static str, value: &str, change: fn(String) -> Message| -> Element<'_, Message> {
+        let field = |at: Option<Rectangle>, id: &'static str, hint: &'static str, value: &str, change: fn(String) -> Message, tight: bool| -> Element<'_, Message> {
             let Some(r) = at else { return space().into() };
             let k = GROUNDS[self.set.ground].1;
             let accent = self.accent();
-            let input = text_input(hint, value).id(id).on_input(change).on_submit(Message::Named).size(15).font(BODY).padding([9, 12]).width(r.width).style(move |_, status| text_input::Style {
+            let input = text_input(hint, value).id(id).on_input(change).on_submit(Message::Named).size(15).font(BODY).padding(if tight { [5, 4] } else { [9, 12] }).align_x(if tight { iced::Alignment::Center } else { iced::Alignment::Start }).width(r.width).style(move |_, status| text_input::Style {
                 background: k[4].into(),
                 border: iced::Border { color: if matches!(status, text_input::Status::Focused { .. }) { accent } else { k[4] }, width: 2.0, radius: 0.0.into() },
                 icon: k[6],
@@ -840,8 +872,9 @@ impl App {
             });
             pin(container(input).width(r.width)).x(r.x).y(r.y).into()
         };
-        all.push(field(self.search_at(), "search", "Search actions", &self.search, Message::Search));
-        all.push(field(self.name_at(), "name", "Name", &self.name, Message::Name));
+        all.push(field(self.search_at(), "search", "Search actions", &self.search, Message::Search, false));
+        all.push(field(self.name_at(), "name", "Name", &self.name, Message::Name, false));
+        all.push(field(self.typing_at(), "dpi", "", self.typing.as_deref().unwrap_or_default(), Message::Dpi, true));
         stack(all).width(Fill).height(Fill).into()
     }
 }
