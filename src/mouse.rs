@@ -405,25 +405,27 @@ mod tests {
         println!("like the saved original: {}", mem == original());
     }
 
-    /// `cargo test real_mouse_writes -- --ignored`: writes profile 5 while it's off, then puts it back.
+    /// `cargo test real_mouse_writes -- --ignored`: switches profile 5 on with lights of its own, looks, and puts everything back.
     #[test]
     #[ignore = "writes to a G502 HERO"]
     fn real_mouse_writes_the_fifth_profile() {
+        use crate::model::{Fx, Light, Profile};
         let mut m = Mouse::open().unwrap();
         let before = m.memory().unwrap();
         assert!(!before.on(4), "profile 5 is in use");
         crate::worker::back_up(&crate::worker::backup_file().unwrap(), &before).unwrap();
-        let mut to = before.clone();
-        to.sectors[5] = before.sectors[1];
+        let mut doc = before.read(&[]);
+        let light = |hue| Light { fx: Fx::Fixed, hsv: [hue, 1.0, 1.0], tenths: 30, bright: 100 };
+        doc.profiles.push(Profile { slot: 4, name: "Test 雪".into(), light: [light(0.0), light(1.0 / 3.0)], dpi: vec![400, 1600], ..doc.profiles[0].clone() });
+        let to = before.with(&doc).unwrap();
         let mut now = before.clone();
-        let t = Instant::now();
         let there = m.save(&mut now, &to);
-        println!("written in {:?}: {there:?}", t.elapsed());
-        let read = m.sector(5);
+        let shown = m.select(4).and_then(|()| Ok((m.slot()?, m.ask(m.lights, 14, &[1])?, m.ask(m.lights, 14, &[0])?)));
         let back = m.save(&mut now, &before);
-        println!("put back: {back:?}");
+        println!("saved {there:?}, shown {shown:02x?}, put back {back:?}, profile {:?} in use", m.slot());
         assert_eq!((there, back), (Ok(()), Ok(())));
-        assert_eq!(read.unwrap(), to.sectors[5]);
         assert!(m.memory().unwrap() == before);
+        let (slot, logo, dpi) = shown.unwrap();
+        assert_eq!((slot, &logo[1..5], &dpi[1..5]), (4, &[1, 255, 0, 0][..], &[1, 0, 255, 0][..]));
     }
 }

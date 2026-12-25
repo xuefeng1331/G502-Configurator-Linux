@@ -9,7 +9,7 @@ use std::sync::{Arc, mpsc};
 use iced::futures::Stream;
 use iced::futures::channel::mpsc as news;
 
-use crate::memory::{LightBytes, Memory, SECTORS, SIZE};
+use crate::memory::{LightBytes, Memory, SECTORS, SIZE, sealed};
 use crate::mouse::{Fail, Mouse, fake, wait};
 
 #[derive(Debug, Clone)]
@@ -83,7 +83,9 @@ fn backup(file: &Path, now: &Memory) -> Result<Memory, String> {
     if all.len() != SECTORS * SIZE {
         return Err("the backup is damaged".into());
     }
-    let sectors = all.chunks(SIZE).map(|c| std::array::from_fn(|i| c[i])).collect();
+    let old = all.chunks(SIZE).map(|c| std::array::from_fn(|i| c[i]));
+    // A macro sector without a checksum was never used, so there's nothing in it to put back.
+    let sectors = old.enumerate().map(|(n, s)| if n > 5 && !sealed(&s) { now.sectors[n] } else { s }).collect();
     Ok(Memory { sectors, factory: now.factory.clone() })
 }
 
@@ -304,8 +306,8 @@ mod tests {
         assert_eq!(std::fs::read(&d.file).unwrap(), original().sectors.concat(), "the first backup stays");
         d.orders.send(Order::Restore);
         assert!(matches!(d.next(), News::Saved(_)));
-        assert!(matches!(d.next(), News::Found { memory, .. } if *memory == original()));
-        assert!(d.fake.lock().unwrap().memory == original());
+        assert!(matches!(d.next(), News::Found { memory, .. } if memory.sectors[..6] == original().sectors[..6]));
+        assert!(d.fake.lock().unwrap().memory.sectors[..6] == original().sectors[..6]);
     }
 
     #[test]

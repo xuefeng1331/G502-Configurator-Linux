@@ -14,7 +14,7 @@ const FIRST_MACRO: usize = 6;
 const BUTTONS: usize = 32;
 const NAME: std::ops::Range<usize> = 160..208;
 /// The logo and the DPI lights: while the mouse is used, and while it rests.
-const LIGHTS: [[usize; 2]; 2] = [[219, 241], [208, 230]];
+const LIGHTS: [[usize; 2]; 2] = [[208, 230], [219, 241]];
 
 pub type Sector = [u8; SIZE];
 pub type LightBytes = [u8; 11];
@@ -30,7 +30,7 @@ pub struct Memory {
 pub fn crc(data: &[u8]) -> u16 {
     data.iter().fold(0xffff, |c, &b| (0..8).fold(c ^ u16::from(b) << 8, |c, _| if c & 0x8000 == 0 { c << 1 } else { c << 1 ^ 0x1021 }))
 }
-fn sealed(s: &Sector) -> bool {
+pub fn sealed(s: &Sector) -> bool {
     crc(&s[..ROOM]).to_be_bytes() == s[ROOM..]
 }
 fn seal(s: &mut Sector) {
