@@ -118,8 +118,7 @@ pub const NEWS: Id = Id::Panel(2);
 pub enum Message {
     Frame(Instant),
     Tick,
-    /// The window's size, and the size left for the scene once it is scaled.
-    Window(Size),
+    /// The size left for the scene once it is scaled.
     Resized(Size),
     Hover(Option<Id>),
     Press(Option<Id>, Point),
@@ -402,15 +401,13 @@ impl App {
                 }
                 self.closing = true;
             }
-            Message::Window(size) => {
-                self.window = size;
-                self.rescale();
-            }
             Message::Resized(size) => {
                 self.size = size;
                 self.make_room();
                 self.motion.jump.set(true);
-                task = window::latest().and_then(window::size).map(Message::Window);
+                // iced's sizes are already divided by our own scale.
+                self.window = size * self.scale;
+                self.rescale();
             }
             Message::Hover(id) => self.over = id,
             Message::Press(id, at) => self.pressed(id, at),
@@ -590,7 +587,7 @@ impl App {
     /// Draws at the chosen size, or smaller where the window has no room for it.
     fn rescale(&mut self) {
         let most = (self.window.width / SMALLEST.width).min(self.window.height / SMALLEST.height);
-        self.scale = ((f32::from(self.set.size) / 100.0).min(most) * 100.0).floor().max(40.0) / 100.0;
+        self.scale = ((f32::from(self.set.size) / 100.0).min(most) * 100.0 + 0.001).floor().max(40.0) / 100.0;
     }
 
     fn say(&mut self, what: impl Into<String>) {

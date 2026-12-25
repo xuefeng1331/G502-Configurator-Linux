@@ -236,14 +236,36 @@ fn the_keyboard_reaches_everything() {
     assert_eq!(a.light().fx, Fx::Cycle);
 }
 
+/// The window at a size on the screen, as iced tells it: divided by the scale the app chose.
+fn screen(a: &mut App, w: f32, h: f32) {
+    let _ = a.update(Message::Resized(Size::new(w / a.scale, h / a.scale)));
+}
+
 #[test]
 fn a_small_window_draws_smaller_instead_of_cutting() {
     let mut a = app(USUAL);
     a.set.size = 125;
-    let _ = a.update(Message::Window(Size::new(1894.0, 1026.0)));
+    screen(&mut a, 1894.0, 1026.0);
     assert_eq!(a.scale, 1.25);
-    let _ = a.update(Message::Window(Size::new(947.0, 1026.0)));
+    screen(&mut a, 947.0, 1026.0);
     assert!(947.0 / a.scale >= SMALLEST.width);
+}
+
+#[test]
+fn the_scale_settles_at_every_window_size() {
+    let mut a = app(USUAL);
+    for size in [80, 100, 125] {
+        a.set.size = size;
+        for w in 660..1920 {
+            let h = w as f32 * 0.62;
+            screen(&mut a, w as f32, h);
+            let first = a.scale;
+            for _ in 0..3 {
+                screen(&mut a, w as f32, h);
+                assert_eq!(a.scale, first, "{w} wide at {size}%");
+            }
+        }
+    }
 }
 
 /// A key going down, as the window hears it.
