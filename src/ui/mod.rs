@@ -8,15 +8,20 @@ mod tests;
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::keyboard::key::{Code as Physical, Named, Physical as Where};
+use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::{canvas, container, pin, space, stack, text_input};
 use iced::{Color, Element, Event, Fill, Point, Rectangle, Size, Subscription, Task, Theme, event, window};
 
-use crate::model::{ACTIONS, Doc, Fx, Game, Light, MAX_PROFILES, Macro, OFF, Play, RATES, Step, dpi_from};
+use crate::codes::{self, Code};
+use crate::memory::{LightBytes, Memory, light_bytes};
+use crate::model::{Act, DOUBLE, Doc, Fx, Game, Light, MAX_PROFILES, Macro, OFF, Play, RATES, Step, TAP, dpi_from};
 use crate::picture::Picture;
-use crate::settings::{Menu, Moves, SIZES, Settings, VERSION};
+use crate::settings::{Menu, Moves, SIZES, Settings, State, VERSION};
+use crate::worker::{self, News, Order, Orders};
 use draw::{BODY, Hands, LAYERS, Scene, Sheet};
 use motion::Motion;
 
@@ -56,6 +61,8 @@ pub enum Id {
     Fold(usize),
     /// An action: its group and its place there.
     Act(usize, usize),
+    /// Takes the next key or shortcut for the chosen button.
+    Capture,
     AllLabels,
     Zone(usize),
     Fx(usize),
@@ -91,6 +98,13 @@ pub enum Id {
     Bar(Menu),
     Reopen,
     Reset,
+    /// The chosen profile as the factory made it, and the whole mouse as it was before this app.
+    Factory,
+    Original,
+    /// Tries to save again.
+    Retry,
+    /// Copies the command that lets this app use the mouse.
+    CopyCommand,
     Row(usize),
     /// A panel's own surface: what's under it can't be reached. Also names what scrolls.
     Panel(u8),
@@ -112,12 +126,31 @@ pub enum Message {
     Drag(Option<Id>, Point),
     Release(Option<Id>),
     Wheel(Point, f32),
-    Key(Key, Modifiers, bool),
+    Key(Key, Modifiers, bool, Option<Physical>),
+    KeyUp(Physical),
     Search(String),
     Name(String),
     /// A DPI value being typed.
     Dpi(String),
     Named,
+    News(News),
+    Close,
+}
+
+/// Whether the mouse is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Looking,
+    On,
+    Gone,
+    Locked,
+}
+
+/// What the next key is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take {
+    Button,
+    Step,
 }
 
 /// A small list that opens beside what was clicked.
@@ -131,7 +164,19 @@ pub enum Popup {
     Macro,
 }
 
-pub const STEP_CHOICES: [&str; 8] = ["Left click", "Right click", "Wheel click", "Scroll up", "Scroll down", "Enter", "Space", "Wait"];
+/// The settings page with the changelog.
+pub const NEWS_TAB: usize = 3;
+const UDEV: &str = include_str!("../../assets/70-g502.rules");
+
+/// What a macro can do besides keys.
+const STEP_CHOICES: [(&str, Step); 6] = [
+    ("Wait", Step::Wait(50)),
+    ("Left click", Step::Press(codes::LEFT, TAP)),
+    ("Right click", Step::Press([0x80, 1, 0, 2], TAP)),
+    ("Wheel click", Step::Press([0x80, 1, 0, 4], TAP)),
+    ("Scroll up", Step::Press([0x90, 0x11, 0xff, 0xff], 0)),
+    ("Scroll down", Step::Press([0x90, 0x10, 0xff, 0xff], 0)),
+];
 
 pub struct App {
     pub doc: Doc,
@@ -154,7 +199,7 @@ pub struct App {
     pub focus: Option<Id>,
     press: Option<(Id, Point)>,
     /// An action on its way to a button, and where the pointer is.
-    pub drag: Option<(String, Point)>,
+    pub drag: Option<(Act, Point)>,
     /// This press already made its undo step.
     changed: bool,
     pub popup: Option<Popup>,
@@ -165,6 +210,31 @@ pub struct App {
     pub tab: usize,
     pub scroll: HashMap<Id, f32>,
     pub recording: Option<Instant>,
+    pub capture: Option<Take>,
+    /// No real mouse, and nothing kept.
+    demo: bool,
+    pub link: Link,
+    orders: Option<Orders>,
+    /// What's on the mouse. None until it was read once.
+    mem: Option<Arc<Memory>>,
+    pub firmware: String,
+    pub backup: bool,
+    /// The profile and the lights the mouse shows now.
+    live: Option<(usize, [LightBytes; 2])>,
+    /// When something last changed that isn't on the mouse yet.
+    dirty: Option<Instant>,
+    saving: bool,
+    /// The plug was pulled while saving.
+    broken: bool,
+    /// The next reading replaces what's here.
+    reload: bool,
+    pub trouble: Option<String>,
+    closing: bool,
+    /// Restoring everything takes a second click.
+    pub sure: bool,
+    /// Where to go back to when a game is left.
+    home: Option<usize>,
+    kept: State,
     pub toast: Option<(String, Instant)>,
     /// The window in its own points, and how much bigger than those everything is drawn.
     window: Size,
@@ -176,16 +246,17 @@ pub struct App {
     scene: Rc<Scene>,
 }
 
-pub fn run() -> iced::Result {
+pub fn run(demo: bool) -> iced::Result {
     let set = Settings::load();
     let (w, h) = (1240.0, 760.0);
-    let app = iced::application(move || App::new(set.clone(), Size::new(w, h)), App::update, App::view)
+    let app = iced::application(move || App::new(set.clone(), Size::new(w, h), demo), App::update, App::view)
         .title("G502 Configurator")
         .theme(|_: &App| Theme::custom("G502", iced::theme::Palette { background: GROUNDS[0].1[0], text: GROUNDS[0].1[5], primary: ACCENTS[0].1, success: ACCENTS[3].1, warning: ACCENTS[0].1, danger: ACCENTS[1].1 }))
         .subscription(App::subscription)
         .scale_factor(|a: &App| a.scale)
         .default_font(BODY)
         .antialiasing(true)
+        .exit_on_close_request(false)
         .window(window::Settings { size: Size::new(w, h), min_size: Some(Size::new(660.0, 408.0)), platform_specific: window::settings::PlatformSpecific { application_id: "g502".into(), ..Default::default() }, ..Default::default() });
     FONTS.into_iter().fold(app, |a, f| a.font(f)).run()
 }
@@ -206,9 +277,11 @@ pub fn area(size: Size) -> Rectangle {
 }
 
 impl App {
-    pub fn new(set: Settings, size: Size) -> App {
+    pub fn new(set: Settings, size: Size, demo: bool) -> App {
+        let kept = if demo { State::default() } else { State::load() };
+        let plain = Doc { macros: kept.macros.clone(), games: kept.games.clone(), by_game: kept.by_game, ..Doc::plain() };
         let mut app = App {
-            doc: Doc::sample(),
+            doc: if demo { Doc::sample() } else { plain },
             cur: 0,
             bank: 0,
             sel: 4,
@@ -233,6 +306,23 @@ impl App {
             tab: 0,
             scroll: HashMap::new(),
             recording: None,
+            capture: None,
+            demo,
+            link: Link::Looking,
+            orders: None,
+            mem: None,
+            firmware: String::new(),
+            backup: false,
+            live: None,
+            dirty: None,
+            saving: false,
+            broken: false,
+            reload: false,
+            trouble: None,
+            closing: false,
+            sure: false,
+            home: None,
+            kept,
             toast: None,
             window: size,
             scale: 1.0,
@@ -266,20 +356,26 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         let keys = event::listen_with(|e, status, _| match e {
-            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, .. }) => {
+            Event::Keyboard(keyboard::Event::KeyReleased { physical_key: Where::Code(k), .. }) => Some(Message::KeyUp(k)),
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, repeat, physical_key, .. }) => {
                 // A text field keeps what it uses, except the keys that lead out of it.
                 let ours = status == event::Status::Ignored || matches!(key, Key::Named(Named::Escape | Named::Tab));
-                ours.then_some(Message::Key(key, modifiers, repeat))
+                let place = if let Where::Code(k) = physical_key { Some(k) } else { None };
+                ours.then_some(Message::Key(key, modifiers, repeat, place))
             }
             _ => None,
         });
-        let mut all = vec![keys];
+        let mouse = if self.demo { Subscription::run(worker::demo) } else { Subscription::run(worker::real) };
+        let mut all = vec![keys, mouse.map(Message::News), window::close_requests().map(|_| Message::Close)];
+        if self.doc.by_game {
+            all.push(Subscription::run(worker::front).map(Message::News));
+        }
         if self.motion.moving.get() {
             all.push(window::frames().map(Message::Frame));
         } else if self.motion.slow.get() {
             all.push(iced::time::every(Duration::from_millis(33)).map(Message::Frame));
         }
-        if self.toast.is_some() {
+        if self.toast.is_some() || self.dirty.is_some() {
             all.push(iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick));
         }
         Subscription::batch(all)
@@ -291,7 +387,22 @@ impl App {
         let mut task = Task::none();
         match message {
             Message::Frame(t) => now = now.max(t),
-            Message::Tick => self.toast = self.toast.take().filter(|t| t.1.elapsed() < Duration::from_secs(4)),
+            Message::Tick => {
+                self.toast = self.toast.take().filter(|t| t.1.elapsed() < Duration::from_secs(4));
+                self.autosave(false);
+            }
+            Message::News(n) => task = self.news(n),
+            Message::Close => {
+                self.stop_recording();
+                self.press = None;
+                self.finish_typing();
+                self.autosave(true);
+                // A second try to close it doesn't wait for the mouse.
+                if !self.saving || self.closing {
+                    return iced::exit();
+                }
+                self.closing = true;
+            }
             Message::Window(size) => {
                 self.window = size;
                 self.rescale();
@@ -312,7 +423,8 @@ impl App {
                     *y = (*y - by).clamp(0.0, s.most);
                 }
             }
-            Message::Key(key, mods, repeat) => task = self.key(&key, mods, repeat),
+            Message::Key(key, mods, repeat, place) => task = self.key(&key, mods, repeat, place),
+            Message::KeyUp(k) => self.key_up(k),
             Message::Search(s) => {
                 self.search = s;
                 self.scroll.remove(&LIST);
@@ -328,12 +440,152 @@ impl App {
             self.rescale();
         }
         if self.set != before
+            && !self.demo
             && let Err(e) = self.set.save()
         {
             self.say(format!("Settings aren't saved: {e}"));
         }
+        self.sync();
         self.redraw(now);
         task
+    }
+
+    pub fn ready(&self) -> bool {
+        self.mem.is_some()
+    }
+
+    /// A word on how the mouse is doing, and whether it's bad news.
+    pub fn status(&self) -> (&'static str, bool) {
+        match self.link {
+            Link::Looking => ("Looking", false),
+            Link::Gone => ("Unplugged", true),
+            Link::Locked => ("No access", true),
+            Link::On if self.trouble.is_some() => ("Not saved", true),
+            Link::On if self.saving || self.dirty.is_some() => ("Saving", false),
+            Link::On => ("Saved", false),
+        }
+    }
+
+    /// The command that lets this app use the mouse.
+    pub fn command() -> String {
+        format!("echo '{}' | sudo tee /etc/udev/rules.d/70-g502.rules && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw", UDEV.trim())
+    }
+
+    fn order(&self, o: Order) {
+        if let Some(line) = &self.orders {
+            line.send(o);
+        }
+    }
+
+    fn news(&mut self, n: News) -> Task<Message> {
+        match n {
+            News::Ready(orders) => self.orders = Some(orders),
+            News::Locked => self.link = Link::Locked,
+            News::Gone => {
+                self.link = Link::Gone;
+                if std::mem::take(&mut self.saving) {
+                    (self.broken, self.dirty) = (true, Some(Instant::now()));
+                }
+            }
+            News::Found { memory, slot, firmware, backup } => {
+                // Changes made while it was unplugged stay, unless something else changed the mouse.
+                let keep = !std::mem::take(&mut self.reload) && (std::mem::take(&mut self.broken) || self.mem.as_ref() == Some(&memory));
+                if !keep {
+                    let doc = memory.read(&self.doc.macros);
+                    self.doc = Doc { games: std::mem::take(&mut self.doc.games), by_game: self.doc.by_game, ..doc };
+                    self.undo.clear();
+                    self.redo.clear();
+                    (self.dirty, self.popup, self.typing) = (None, None, None);
+                    self.cur = self.doc.in_slot(slot).unwrap_or(0);
+                    self.settle();
+                }
+                self.live = Some((slot, memory.lights(slot)));
+                (self.link, self.mem, self.firmware, self.backup) = (Link::On, Some(memory), firmware, backup);
+                (self.saving, self.trouble) = (false, None);
+            }
+            News::Slot(slot) if self.live.is_some_and(|l| l.0 == slot) => {}
+            News::Slot(slot) => {
+                self.live = self.mem.as_ref().map(|m| (slot, m.lights(slot)));
+                self.home = None;
+                self.show_slot(slot);
+            }
+            News::Saved(memory) => {
+                // The mouse now shows what was stored.
+                self.live = self.live.map(|l| (l.0, memory.lights(l.0))).filter(|l| memory.on(l.0));
+                (self.mem, self.saving, self.trouble, self.backup) = (Some(memory), false, None, true);
+            }
+            News::Failed(why) => {
+                (self.saving, self.closing, self.reload, self.trouble) = (false, false, false, Some(why.clone()));
+                self.say(why);
+            }
+            News::Front(class) => {
+                if !self.doc.by_game || class.is_empty() || class == "g502" {
+                    return Task::none();
+                }
+                let now = self.doc.profiles[self.cur].slot;
+                if let Some(slot) = self.doc.games.iter().find(|g| g.class == class).map(|g| g.slot) {
+                    if slot != now {
+                        self.home.get_or_insert(now);
+                        self.show_slot(slot);
+                    }
+                } else if let Some(slot) = self.home.take() {
+                    self.show_slot(slot);
+                }
+            }
+        }
+        if self.closing && !self.saving { iced::exit() } else { Task::none() }
+    }
+
+    fn show_slot(&mut self, slot: usize) {
+        if let Some(i) = self.doc.in_slot(slot).filter(|&i| i != self.cur) {
+            (self.cur, self.popup, self.typing) = (i, None, None);
+            self.settle();
+        }
+    }
+
+    /// A second after the last change, and never in the middle of one, everything new goes to the mouse.
+    fn autosave(&mut self, now: bool) {
+        let busy = self.saving || self.press.is_some() || self.recording.is_some();
+        if busy || !self.dirty.is_some_and(|d| now || d.elapsed() >= Duration::from_secs(1)) {
+            return;
+        }
+        let keep = State { macros: self.doc.macros.clone(), games: self.doc.games.clone(), by_game: self.doc.by_game };
+        if !self.demo && keep != self.kept {
+            if let Err(e) = keep.save() {
+                self.say(format!("Macros and games aren't saved: {e}"));
+            }
+            self.kept = keep;
+        }
+        let (Link::On, Some(mem)) = (self.link, &self.mem) else { return };
+        self.dirty = None;
+        self.trouble = None;
+        match mem.with(&self.doc) {
+            Ok(new) if new == **mem => {}
+            Ok(new) => {
+                self.saving = true;
+                self.order(Order::Save(Arc::new(new)));
+            }
+            Err(why) => {
+                self.trouble = Some(why.clone());
+                self.say(format!("Not saved: {why}"));
+            }
+        }
+    }
+
+    /// Has the mouse show the chosen profile, and its lights as they are here.
+    fn sync(&mut self) {
+        let (Link::On, Some(mem)) = (self.link, &self.mem) else { return };
+        let p = &self.doc.profiles[self.cur];
+        // While it's saving, the mouse chooses the profile by itself. One that's new isn't on it yet.
+        if self.live.is_none_or(|l| l.0 != p.slot) && !self.saving && mem.on(p.slot) {
+            self.live = Some((p.slot, mem.lights(p.slot)));
+            self.order(Order::Select(p.slot));
+        }
+        let lights = p.light.map(light_bytes);
+        if self.live.is_some_and(|l| l.0 == p.slot && l.1 != lights) {
+            self.live = Some((p.slot, lights));
+            self.order(Order::Light(lights));
+        }
     }
 
     /// Draws at the chosen size, or smaller where the window has no room for it.
@@ -352,13 +604,14 @@ impl App {
         let before = (self.doc.clone(), self.cur);
         change(&mut self.doc, self.cur);
         if self.doc != before.0 {
-            if self.press.is_none() || !self.changed {
+            if !self.changed || (self.press.is_none() && self.recording.is_none()) {
                 self.undo.push(before);
                 if self.undo.len() > 100 {
                     self.undo.remove(0);
                 }
             }
             self.changed = true;
+            self.dirty = Some(Instant::now());
             self.redo.clear();
         }
         self.settle();
@@ -380,27 +633,39 @@ impl App {
             self.cur = cur;
             self.popup = None;
             self.typing = None;
+            self.dirty = Some(Instant::now());
             self.settle();
         }
     }
 
-    pub fn groups(&self) -> Vec<(String, Vec<(String, String)>)> {
-        let own = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        let mut g: Vec<_> = ACTIONS.iter().map(|(n, a)| (n.to_string(), own(a))).collect();
-        g.insert(6, ("Macros".into(), self.doc.macros.iter().map(|m| (m.name.clone(), String::new())).collect()));
-        g.push((OFF.into(), vec![(OFF.into(), String::new())]));
+    /// Everything a button can do, by group.
+    pub fn groups(&self) -> Vec<(&'static str, Vec<Act>)> {
+        let mut g: Vec<_> = codes::NAMED.iter().map(|(n, all)| (*n, all.iter().map(|c| Act::Code(c.1)).collect::<Vec<_>>())).collect();
+        g[0].1.insert(5, Act::Macro(DOUBLE.into()));
+        g.splice(4..4, codes::key_groups().map(|(n, all)| (n, all.into_iter().map(Act::Code).collect())));
+        g.push(("Macros", self.doc.macros.iter().map(|m| Act::Macro(m.name.clone())).collect()));
+        g.push((OFF, vec![Act::Code(codes::OFF)]));
         g
     }
 
-    fn bind(&mut self, button: u8, action: String) {
-        let bank = self.bank;
-        let mut test = self.doc.profiles[self.cur].clone();
-        test.binds[bank][button as usize].clone_from(&action);
-        if !test.can_click() {
+    fn bind(&mut self, button: u8, act: Act) {
+        let (bank, b) = (self.bank, button as usize);
+        let mut test = self.doc.clone();
+        test.bind(self.cur, bank, b, act.clone());
+        if !test.profiles[self.cur].can_click() {
             return self.say("One button has to stay Left click");
         }
         self.sel = button;
-        self.edit(|d, p| d.profiles[p].binds[bank][button as usize] = action);
+        self.edit(|d, p| d.bind(p, bank, b, act));
+    }
+
+    /// The key or shortcut that was asked for.
+    fn taken(&mut self, code: Code) {
+        match self.capture.take() {
+            Some(Take::Button) => self.bind(self.sel, Act::Code(code)),
+            Some(Take::Step) => self.add_step(Step::Press(code, TAP)),
+            None => {}
+        }
     }
 
     pub fn zones(&self) -> Vec<usize> {
@@ -425,8 +690,9 @@ impl App {
             self.search.clear();
         }
         if m == Menu::Macros && !on {
-            self.recording = None;
+            self.stop_recording();
         }
+        self.capture = None;
     }
 
     /// In a small window, the menu opened first makes room for the newest.
@@ -439,7 +705,7 @@ impl App {
     fn choose(&mut self, button: u8) {
         self.sel = button;
         let now = &self.doc.profiles[self.cur].binds[self.bank][button as usize];
-        self.fold = self.groups().iter().position(|g| g.1.iter().any(|a| a.0 == *now));
+        self.fold = self.groups().iter().position(|g| g.1.contains(now));
         self.search.clear();
         self.scroll.remove(&LIST);
         self.open(Menu::Buttons, true);
@@ -449,11 +715,11 @@ impl App {
         let name = self.name.trim().to_string();
         match self.popup.take() {
             Some(Popup::Profile) if !name.is_empty() => self.edit(|d, p| d.profiles[p].name = name),
-            Some(Popup::Macro) if !name.is_empty() && !self.doc.macros.iter().any(|m| m.name == name) => {
+            Some(Popup::Macro) if !name.is_empty() && self.doc.find_macro(&name).is_none() => {
                 let i = self.mac;
                 self.edit(|d, _| {
                     let old = std::mem::replace(&mut d.macros[i].name, name.clone());
-                    d.profiles.iter_mut().flat_map(|p| &mut p.binds).flatten().filter(|b| **b == old).for_each(|b| b.clone_from(&name));
+                    d.profiles.iter_mut().flat_map(|p| &mut p.binds).flatten().filter(|b| **b == Act::Macro(old.clone())).for_each(|b| *b = Act::Macro(name.clone()));
                 });
             }
             _ => {}
@@ -487,6 +753,8 @@ impl App {
 
     fn pressed(&mut self, id: Option<Id>, at: Point) {
         self.press = None;
+        self.capture = None;
+        self.sure &= id == Some(Id::Original);
         self.finish_typing();
         self.focus = None;
         self.changed = false;
@@ -539,7 +807,7 @@ impl App {
         self.over = over;
         let Some((id, from)) = self.press else { return };
         match id {
-            Id::Act(g, i) if self.drag.is_some() || from.distance(at) > 5.0 => self.drag = Some((self.groups()[g].1[i].0.clone(), at)),
+            Id::Act(g, i) if self.drag.is_some() || from.distance(at) > 5.0 => self.drag = Some((self.groups()[g].1[i].clone(), at)),
             Id::Level(_) if from.distance(at) > 2.0 || self.changed => {
                 let (v, i) = (dpi_from(self.along(Id::Rail, at)), self.level);
                 let mut to = i;
@@ -571,17 +839,13 @@ impl App {
         match id {
             Id::Profile(i) if i == self.cur => return self.show_popup(Popup::Profile),
             Id::Profile(i) => {
-                self.cur = i;
+                (self.cur, self.home) = (i, None);
                 self.settle();
             }
             Id::AddProfile => {
-                self.edit(|d, p| {
-                    if d.profiles.len() < MAX_PROFILES {
-                        let name = d.free_name("Profile", |d, n| d.profiles.iter().any(|p| p.name == n));
-                        d.profiles.push(crate::model::Profile { name, ..d.profiles[p].clone() });
-                    }
-                });
-                self.cur = self.doc.profiles.len() - 1;
+                let mut at = None;
+                self.edit(|d, p| at = d.copy_profile(p, None));
+                self.cur = at.unwrap_or(self.cur);
                 return self.show_popup(Popup::Profile);
             }
             Id::Undo => self.back(false),
@@ -590,7 +854,7 @@ impl App {
             Id::Gear => {
                 self.popup = None;
                 if self.set.seen != VERSION {
-                    self.tab = 2;
+                    self.tab = NEWS_TAB;
                 }
                 self.page = Some(self.tab);
                 self.looked();
@@ -612,9 +876,10 @@ impl App {
             Id::Bank(b) => self.bank = b,
             Id::Fold(f) => self.fold = if self.fold == Some(f) { None } else { Some(f) },
             Id::Act(g, i) => {
-                let action = self.groups()[g].1[i].0.clone();
+                let action = self.groups()[g].1[i].clone();
                 self.bind(self.sel, action);
             }
+            Id::Capture => self.capture = Some(Take::Button),
             Id::AllLabels => self.set.all_labels = !self.set.all_labels,
             Id::Zone(z) => self.zone = z,
             Id::Fx(f) => self.relight(|l| l.fx = Fx::ALL[f]),
@@ -628,16 +893,22 @@ impl App {
             Id::ShiftLevel => self.edit_level(|p, l| p.shift = l),
             Id::DropLevel => self.edit_level(|p, l| p.remove_level(l)),
             Id::Macro(i) if i == self.mac => return self.show_popup(Popup::Macro),
-            Id::Macro(i) => (self.mac, self.step, self.recording) = (i, None, None),
+            Id::Macro(i) => {
+                self.stop_recording();
+                (self.mac, self.step) = (i, None);
+            }
             Id::NewMacro => {
+                self.stop_recording();
+                self.changed = false;
                 self.edit(|d, _| {
-                    let name = d.free_name("Macro", |d, n| d.macros.iter().any(|m| m.name == n));
+                    let name = d.free_name("Macro", |d, n| d.find_macro(n).is_some());
                     d.macros.push(Macro { name, play: Play::Once, steps: Vec::new() });
                 });
-                (self.mac, self.step, self.recording) = (self.doc.macros.len() - 1, None, None);
+                (self.mac, self.step) = (self.doc.macros.len() - 1, None);
             }
             Id::Play(i) => self.edit_macro(|m, _| m.play = [Play::Once, Play::Held, Play::Toggle][i]),
-            Id::Record => self.recording = if self.recording.is_some() { None } else { Some(Instant::now()) },
+            Id::Record if self.recording.is_some() => self.stop_recording(),
+            Id::Record => (self.recording, self.changed, self.step) = (Some(Instant::now()), false, None),
             Id::Step(i) => self.step = if self.step == Some(i) { None } else { Some(i) },
             Id::AddStep => return self.show_popup(Popup::AddStep),
             Id::DropStep => self.edit_macro(|m, s| drop(s.map(|s| m.steps.remove(s)))),
@@ -656,6 +927,21 @@ impl App {
             }
             Id::Reopen => self.set.reopen = !self.set.reopen,
             Id::Reset => self.set = Settings::default(),
+            Id::Factory => {
+                if let Some(m) = self.mem.clone() {
+                    self.edit(|d, p| d.profiles[p] = m.factory_profile(d.profiles[p].slot));
+                }
+            }
+            Id::Original if self.sure => {
+                (self.sure, self.reload, self.dirty, self.saving) = (false, true, None, true);
+                self.order(Order::Restore);
+            }
+            Id::Original => self.sure = true,
+            Id::Retry => self.dirty = Some(self.born),
+            Id::CopyCommand => {
+                self.say("Copied");
+                return iced::clipboard::write(App::command());
+            }
             Id::Row(i) => self.pick_row(i),
             Id::Level(i) => {
                 self.level = i;
@@ -668,7 +954,7 @@ impl App {
     }
 
     fn looked(&mut self) {
-        if self.tab == 2 {
+        if self.tab == NEWS_TAB {
             self.set.seen = VERSION.into();
         }
     }
@@ -685,7 +971,7 @@ impl App {
     }
     fn change_wait(&mut self, by: i32) {
         self.edit_macro(|m, s| {
-            if let Some(Step::Wait(ms)) = s.and_then(|s| m.steps.get_mut(s)) {
+            if let Some(ms) = s.and_then(|s| m.steps.get_mut(s)).and_then(Step::ms) {
                 *ms = (i32::from(*ms) + by).clamp(2, 65_535) as u16;
             }
         });
@@ -710,7 +996,7 @@ impl App {
                 r
             }
             Some(Popup::Macro) => vec!["Delete macro".into()],
-            Some(Popup::AddStep) => STEP_CHOICES.map(String::from).to_vec(),
+            Some(Popup::AddStep) => std::iter::once("Press a key").chain(STEP_CHOICES.iter().map(|c| c.0)).map(String::from).collect(),
             Some(Popup::AddGame(w)) if w.is_empty() => vec!["No windows are open".into()],
             Some(Popup::AddGame(w)) => w.iter().map(|w| w.1.clone()).collect(),
             Some(Popup::Game(_)) => self.doc.profiles.iter().map(|p| p.name.clone()).chain(["Remove game".into()]).collect(),
@@ -723,55 +1009,98 @@ impl App {
         match self.popup.clone() {
             Some(Popup::Profile) if row.starts_with("Copy") => {
                 self.close_popup();
+                let mut at = None;
                 self.edit(|d, p| {
-                    let mut copy = d.profiles[p].clone();
-                    copy.name = d.free_name(&copy.name, |d, n| d.profiles.iter().any(|p| p.name == n));
-                    d.profiles.push(copy);
+                    let name = d.free_name(&d.profiles[p].name.clone(), |d, n| d.profiles.iter().any(|p| p.name == n));
+                    at = d.copy_profile(p, Some(name));
                 });
-                self.cur = self.doc.profiles.len() - 1;
+                self.cur = at.unwrap_or(self.cur);
             }
             Some(Popup::Profile) => self.edit(|d, p| d.remove_profile(p)),
             Some(Popup::Macro) => {
                 let m = self.mac;
                 self.edit(|d, _| d.remove_macro(m));
             }
-            Some(Popup::AddStep) => self.add_step(if row == "Wait" { Step::Wait(50) } else { Step::Press(row) }),
+            Some(Popup::AddStep) if i == 0 => self.capture = Some(Take::Step),
+            Some(Popup::AddStep) => self.add_step(STEP_CHOICES[i - 1].1.clone()),
             Some(Popup::AddGame(w)) => {
                 if let Some((class, name)) = w.get(i).cloned() {
                     self.edit(|d, profile| {
                         if !d.games.iter().any(|g| g.class == class) {
-                            d.games.push(Game { name, class, profile });
+                            let slot = d.profiles[profile].slot;
+                            d.games.push(Game { name, class, slot });
                         }
                     });
                 }
             }
-            Some(Popup::Game(g)) if i < self.doc.profiles.len() => self.edit(|d, _| d.games[g].profile = i),
+            Some(Popup::Game(g)) if i < self.doc.profiles.len() => self.edit(|d, _| d.games[g].slot = d.profiles[i].slot),
             Some(Popup::Game(g)) => self.edit(|d, _| drop(d.games.remove(g))),
             None => {}
         }
         self.popup = None;
     }
 
-    fn key(&mut self, key: &Key, mods: Modifiers, repeat: bool) -> Task<Message> {
+    /// Keeps a key going down or up, and how long it took since the last.
+    fn record(&mut self, code: Code, down: bool) {
+        let Some(last) = self.recording else { return };
+        let ms = last.elapsed().as_millis().clamp(2, 65_535) as u16;
+        let steps = self.doc.macros.get(self.mac).map_or(&[][..], |m| &m.steps);
+        let count = |s: Step| steps.iter().filter(|x| **x == s).count();
+        // Letting go of a key that went down before the recording isn't part of it.
+        if !down && count(Step::Down(code)) <= count(Step::Up(code)) {
+            return;
+        }
+        self.recording = Some(Instant::now());
+        self.edit_macro(|m, _| match m.steps.last() {
+            Some(Step::Down(c)) if !down && *c == code => {
+                m.steps.pop();
+                m.steps.push(Step::Press(code, ms));
+            }
+            last => {
+                if last.is_some() {
+                    m.steps.push(Step::Wait(ms));
+                }
+                m.steps.push(if down { Step::Down(code) } else { Step::Up(code) });
+            }
+        });
+        self.scroll.insert(STEPS, f32::MAX);
+    }
+
+    /// Ends the recording. What's still held is let go, or it would stay down.
+    fn stop_recording(&mut self) {
+        if self.recording.is_none() {
+            return;
+        }
+        let down: Vec<Code> = self.doc.macros.get(self.mac).map_or(&[][..], |m| &m.steps).iter().filter_map(|s| if let Step::Down(c) = s { Some(*c) } else { None }).collect();
+        down.into_iter().for_each(|c| self.record(c, false));
+        self.recording = None;
+    }
+
+    fn key_up(&mut self, k: Physical) {
+        let Some(code) = codes::pressed(k) else { return };
+        self.record(code, false);
+        // Ctrl and the like count on their own once they're let go without another key.
+        if code[3] == 0 {
+            self.taken(code);
+        }
+    }
+
+    fn key(&mut self, key: &Key, mods: Modifiers, repeat: bool, place: Option<Physical>) -> Task<Message> {
         let named = if let Key::Named(n) = key { Some(*n) } else { None };
-        if let Some(last) = self.recording {
+        let code = place.and_then(codes::pressed).filter(|_| !repeat);
+        if self.capture.is_some() {
             if named == Some(Named::Escape) {
-                self.recording = None;
-            } else if !repeat {
-                let wait = last.elapsed().as_millis().clamp(2, 65_535) as u16;
-                self.recording = Some(Instant::now());
-                let name = match key {
-                    Key::Character(c) => c.to_uppercase(),
-                    Key::Named(n) => format!("{n:?}"),
-                    Key::Unidentified => return Task::none(),
-                };
-                self.edit_macro(|m, _| {
-                    if !m.steps.is_empty() {
-                        m.steps.push(Step::Wait(wait));
-                    }
-                    m.steps.push(Step::Press(name));
-                });
-                self.scroll.insert(STEPS, f32::MAX);
+                self.capture = None;
+            } else if let Some(c) = code.filter(|c| c[3] != 0) {
+                self.taken(codes::key(codes::mods(mods), c[3]));
+            }
+            return Task::none();
+        }
+        if self.recording.is_some() {
+            if named == Some(Named::Escape) {
+                self.stop_recording();
+            } else if let Some(c) = code {
+                self.record(c, true);
             }
             return Task::none();
         }

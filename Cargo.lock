@@ -1197,6 +1197,7 @@ dependencies = [
  "dirs",
  "iced",
  "image",
+ "libc",
  "serde",
  "serde_json",
 ]

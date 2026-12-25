@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::{Game, Macro};
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 
@@ -61,8 +63,41 @@ impl Default for Settings {
 
 pub const SIZES: [u16; 4] = [90, 100, 110, 125];
 
-fn file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("g502/settings.json"))
+fn file(name: &str) -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("g502").join(name))
+}
+
+/// Written beside the old file first, so a crash can't leave half of it.
+fn write(name: &str, what: &impl Serialize) -> Result<(), String> {
+    let file = file(name).ok_or("no home folder")?;
+    let new = file.with_extension("new");
+    let text = serde_json::to_string_pretty(what).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(file.parent().ok_or("no home folder")?).and_then(|()| std::fs::write(&new, text)).and_then(|()| std::fs::rename(&new, &file)).map_err(|e| e.to_string())
+}
+
+/// What the mouse has no room for: the macros' names, those no button plays, and the games.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub macros: Vec<Macro>,
+    pub games: Vec<Game>,
+    pub by_game: bool,
+}
+
+impl State {
+    /// A file that can't be read is kept under another name, not written over.
+    pub fn load() -> State {
+        let Some(file) = file("state.json") else { return State::default() };
+        let Ok(text) = std::fs::read_to_string(&file) else { return State::default() };
+        serde_json::from_str(&text).unwrap_or_else(|e| {
+            eprintln!("g502: {}: {e}", file.display());
+            let _ = std::fs::rename(&file, file.with_extension("broken"));
+            State::default()
+        })
+    }
+    pub fn save(&self) -> Result<(), String> {
+        write("state.json", self)
+    }
 }
 
 impl Settings {
@@ -83,15 +118,11 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Settings::default, |t| Settings::parse(&t))
+        file("settings.json").and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(Settings::default, |t| Settings::parse(&t))
     }
 
-    /// Written beside the old file first, so a crash can't leave half of it.
     pub fn save(&self) -> Result<(), String> {
-        let file = file().ok_or("no home folder")?;
-        let new = file.with_extension("new");
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(file.parent().ok_or("no home folder")?).and_then(|()| std::fs::write(&new, text)).and_then(|()| std::fs::rename(&new, &file)).map_err(|e| e.to_string())
+        write("settings.json", self)
     }
 }
 

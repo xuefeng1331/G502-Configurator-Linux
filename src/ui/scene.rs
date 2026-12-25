@@ -5,8 +5,9 @@ use iced::{Color, Font, Point, Rectangle, Vector};
 
 use super::draw::{BODY, BOLD, MEDIUM, Pen, Scene, Side, bounds, cut, fit, lean, rect, square, width, wrap};
 use super::motion::{ENTER, FAST, GLIDE, Motion, SOFT};
-use super::{ACCENTS, App, GROUNDS, Id, LIST, NEWS, PAGE, Popup, STEPS, area, frame};
-use crate::model::{BUTTONS, Fx, MAX_LEVELS, MAX_PROFILES, Play, RATES, Step, dpi_at};
+use super::{ACCENTS, App, GROUNDS, Id, LIST, Link, NEWS, PAGE, Popup, STEPS, Take, area, frame};
+use crate::codes;
+use crate::model::{Act, BUTTONS, Fx, MAX_LEVELS, MAX_PROFILES, Play, RATES, Step, dpi_at};
 use crate::picture::{lamp_area, shape};
 use crate::settings::{Menu, Moves, SIZES, VERSION, releases};
 
@@ -33,6 +34,7 @@ const LABELS: [([f32; 2], [f32; 2], Way); 11] = [
     ([89.0, 8.0], [480.0, 288.0], Way::Right(238.0)),
 ];
 const TAN: f32 = 0.554;
+const RED: Color = Color::from_rgb8(0xE2, 0x4B, 0x3C);
 
 #[derive(Clone, Copy)]
 struct Skin {
@@ -57,11 +59,8 @@ fn clear(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 pub fn hsv(h: f32, s: f32, v: f32) -> Color {
-    let f = |n: f32| {
-        let k = (n + h * 6.0) % 6.0;
-        v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
-    };
-    Color::from_rgb(f(5.0), f(3.0), f(1.0))
+    let [r, g, b] = crate::model::rgb([h, s, v]);
+    Color::from_rgb(r, g, b)
 }
 fn bytes(c: Color) -> [u8; 3] {
     [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)
@@ -93,7 +92,7 @@ impl App {
     }
 
     fn is_open(&self, m: Menu) -> bool {
-        self.page.is_none() && self.set.open.contains(&m)
+        self.ready() && self.page.is_none() && self.set.open.contains(&m)
     }
 
     /// Where the search field goes, once the Buttons menu has arrived.
@@ -157,7 +156,9 @@ impl App {
         ui.pen.layer = 0;
         ui.ground();
         ui.header();
-        ui.bar();
+        if self.ready() {
+            ui.bar();
+        }
         ui.mouse();
         ui.pen.layer = 3;
         let still = ui.m.still.get();
@@ -174,6 +175,8 @@ impl App {
         let p = ui.m.shown("page", on);
         ui.moved(if still { Vector::ZERO } else { Vector::new(-32.0 * (1.0 - p), 0.0) }, p, on, |u| u.settings());
         ui.pen.layer = 5;
+        let p = ui.m.shown("gate", !self.ready());
+        ui.moved(Vector::ZERO, p, true, |u| u.gate());
         ui.over();
         ui.pen.scene
     }
@@ -292,6 +295,14 @@ impl Ui<'_> {
         let app = self.app;
         self.left("G502 Configurator", 10.0, 36.0, 19.0, BOLD, self.k.ink);
         let (tabs, end) = app.tabs();
+        if app.ready() {
+            self.profiles(&tabs, end);
+        }
+        self.state();
+    }
+
+    fn profiles(&mut self, tabs: &[Rectangle], end: f32) {
+        let app = self.app;
         for (i, r) in tabs.iter().enumerate() {
             let hot = self.hot(Id::Profile(i));
             self.pen.fill(lean(*r), mix(self.k.plate, self.k.plate2, hot));
@@ -316,7 +327,10 @@ impl Ui<'_> {
             self.pen.line(vec![Point::new(o.x, o.y - 6.0), Point::new(o.x, o.y + 6.0)], 2.0, c);
             self.pen.hit(Id::AddProfile, lean(r), Pointer);
         }
+    }
 
+    fn state(&mut self) {
+        let app = self.app;
         // From the right: settings, the mouse's state, then Undo and Redo once there is something to undo.
         let gear = rect(app.size.width - 10.0 - 118.0, 18.0, 118.0, 36.0);
         let on = self.m.fade("gear", if app.page.is_some() { 1.0 } else { 0.0 }, SOFT);
@@ -330,9 +344,14 @@ impl Ui<'_> {
         }
         self.pen.hit(Id::Gear, cut(gear, 8.0), Pointer);
         let x = gear.x - 20.0;
-        self.pen.words("Preview", x, 36.0, 15.0, BODY, self.k.muted, Side::Right);
-        let x = x - width("Preview", 15.0, BODY) - 14.0;
-        self.pen.fill(diamond(Point::new(x, 36.0), 6.0), self.k.muted);
+        let (word, bad) = app.status();
+        let red = self.m.fade("bad", if bad { 1.0 } else { 0.0 }, SOFT);
+        self.pen.words(word, x, 36.0, 15.0, BODY, mix(self.k.muted, self.k.ink, red), Side::Right);
+        let x = x - width(word, 15.0, BODY) - 14.0;
+        self.pen.fill(diamond(Point::new(x, 36.0), 6.0), mix(self.k.muted, RED, red));
+        if app.trouble.is_some() {
+            self.pen.hit(Id::Retry, square(rect(x - 8.0, 18.0, gear.x - x, 36.0)), Pointer);
+        }
         let have = [!app.redo.is_empty(), !app.undo.is_empty()];
         let any = have[0] || have[1];
         let p = self.m.shown("undo", any);
@@ -391,7 +410,8 @@ impl Ui<'_> {
 
         // On start the mouse arrives first, then its lights come on.
         let p = self.m.arrives("mouse", GLIDE);
-        let lit = if app.born.elapsed().as_millis() < 250 && !self.m.still.get() {
+        let here = self.m.fade("here", if app.ready() { 1.0 } else { 0.0 }, GLIDE);
+        let lit = here * if app.born.elapsed().as_millis() < 250 && !self.m.still.get() {
             self.m.moving.set(true);
             0.0
         } else {
@@ -401,7 +421,7 @@ impl Ui<'_> {
         let rise = if self.m.still.get() { 0.0 } else { 14.0 * (1.0 - p) };
         self.moved(Vector::new(0.0, rise), p, true, |ui| {
             ui.pen.image(&app.pic.shadow, place(app.pic.shadow.at), 1.0);
-            ui.pen.image(&app.pic.mouse, place(app.pic.mouse.at), 1.0);
+            ui.pen.image(&app.pic.mouse, place(app.pic.mouse.at), 0.3 + 0.7 * here);
             let accent = bytes(app.accent());
             for b in 0..11 {
                 let drop = app.drag.is_some() && target(b);
@@ -418,10 +438,12 @@ impl Ui<'_> {
             }
             for z in 0..2 {
                 ui.lamp(z, &place, lit);
-                ui.pen.hit(Id::Lamp(z), square(place(lamp_area(z))), Pointer);
+                if app.ready() {
+                    ui.pen.hit(Id::Lamp(z), square(place(lamp_area(z))), Pointer);
+                }
             }
             // Big shapes first, so the small ones lie on them.
-            for b in [0, 1, 3, 4, 5, 6, 7, 8, 2, 10, 9] {
+            for b in [0, 1, 3, 4, 5, 6, 7, 8, 2, 10, 9].into_iter().filter(|_| app.ready()) {
                 let form: Vec<Point> = if b < 9 {
                     shape(b).iter().map(|&p| point(p)).collect()
                 } else {
@@ -460,10 +482,10 @@ impl Ui<'_> {
             Fx::Cycle => c = hsv(if runs { (t.fract() * 120.0).floor() / 120.0 } else { 0.0 }, 0.85, 1.0),
             _ => {}
         }
-        if runs && l.fx.has_speed() {
+        if runs && l.fx.moves() && lit > 0.0 {
             self.m.slow.set(true);
         }
-        let ms = if held || l.fx.has_speed() { 0 } else { GLIDE };
+        let ms = if held || l.fx.moves() { 0 } else { GLIDE };
         let f = |k: usize, v: f32| self.m.fade(("lamp", z, k), v, ms);
         let c = Color::from_rgb(f(0, c.r), f(1, c.g), f(2, c.b));
         let a = f(3, strength) * lit;
@@ -505,10 +527,10 @@ impl Ui<'_> {
             let hot = ui.hot(Id::Tag(b));
             let on = ui.m.fade(("tag", b), if bright { 1.0 } else { 0.0 }, SOFT);
             ui.pen.fill(cut(r, 10.0 * z), mix(mix(ui.k.plate2, ui.k.plate3, hot), ui.k.accent, on));
-            let (does, name) = (&app.doc.profiles[app.cur].binds[app.bank][b as usize], BUTTONS[b as usize]);
+            let (does, name) = (app.doc.profiles[app.cur].binds[app.bank][b as usize].name(), BUTTONS[b as usize]);
             let ink = mix(ui.k.ink, ui.k.on, on);
-            let size = (14.5 * (w - 20.0 * z) / width(does, 14.5, BOLD)).clamp(12.5 * z, 14.5 * z);
-            let words = fit(does, size, BOLD, w - 20.0 * z);
+            let size = (14.5 * (w - 20.0 * z) / width(&does, 14.5, BOLD)).clamp(12.5 * z, 14.5 * z);
+            let words = fit(&does, size, BOLD, w - 20.0 * z);
             if does == name {
                 ui.left(words, r.x + 12.0 * z, r.center_y(), size, BOLD, ink);
             } else {
@@ -534,7 +556,13 @@ impl Ui<'_> {
             let (s, c) = if app.search.is_empty() { ("Search actions".into(), self.k.muted) } else { (app.search.clone(), self.k.ink) };
             self.left(s, x + 12.0, r.y + 121.0, 15.0, BODY, c);
         }
-        let view = rect(x - 6.0, r.y + 148.0, w + 12.0, r.height - 148.0 - 48.0);
+        let asks = app.capture == Some(Take::Button);
+        let b = rect(x, r.y + 146.0, w, 36.0);
+        let (hot, on) = (self.hot(Id::Capture), self.m.fade("capture", if asks { 1.0 } else { 0.0 }, SOFT));
+        self.pen.fill(cut(b, 8.0), mix(mix(self.k.plate2, self.k.plate3, hot), self.k.accent, on));
+        self.mid(if asks { "Press it now" } else { "Press a key or shortcut" }, b, 15.0, MEDIUM, mix(self.k.ink, self.k.on, on));
+        self.pen.hit(Id::Capture, cut(b, 8.0), Pointer);
+        let view = rect(x - 6.0, r.y + 190.0, w + 12.0, r.height - 190.0 - 48.0);
         self.switch(rect(x, r.y + r.height - 42.0, w, 34.0), Id::AllLabels, "Show all labels", app.set.all_labels);
 
         let query = app.search.trim().to_lowercase();
@@ -546,13 +574,13 @@ impl Ui<'_> {
             let mut y = view.y - scroll.round();
             let top = y;
             for (g, (name, actions)) in app.groups().iter().enumerate() {
-                let alone = actions.len() == 1 && actions[0].0 == *name;
-                let found: Vec<usize> = (0..actions.len()).filter(|&i| query.is_empty() || actions[i].0.to_lowercase().contains(&query)).collect();
+                let alone = *name == crate::model::OFF;
+                let found: Vec<usize> = (0..actions.len()).filter(|&i| query.is_empty() || actions[i].name().to_lowercase().contains(&query)).collect();
                 if query.is_empty() && !alone {
                     let (id, row) = (Id::Fold(g), rect(x, y, w, 34.0));
                     let (hot, open) = (ui.hot(id), ui.m.shown(("fold", g), app.fold == Some(g)));
                     ui.pen.fill(square(row), clear(ui.k.plate2, hot));
-                    ui.left(name.clone(), x + 10.0, row.center_y(), 15.0, BOLD, ui.k.ink);
+                    ui.left(*name, x + 10.0, row.center_y(), 15.0, BOLD, ui.k.ink);
                     // The arrow turns from right to down.
                     let (o, t) = (Point::new(row.x + w - 16.0, row.center_y()), open * std::f32::consts::FRAC_PI_2);
                     let turn = |dx: f32, dy: f32| Point::new(o.x + dx * t.cos() - dy * t.sin(), o.y + dx * t.sin() + dy * t.cos());
@@ -582,13 +610,18 @@ impl Ui<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn actions(&mut self, g: usize, actions: &[(String, String)], found: &[usize], now: &str, x: f32, y: f32, w: f32, inset: f32) {
+    fn actions(&mut self, g: usize, actions: &[Act], found: &[usize], now: &Act, x: f32, y: f32, w: f32, inset: f32) {
         for (n, &i) in found.iter().enumerate() {
             let (id, row) = (Id::Act(g, i), rect(x, y + n as f32 * 33.0, w, 33.0));
-            let (hot, on) = (self.hot(id), self.m.fade(("act", g, i), if actions[i].0 == now { 1.0 } else { 0.0 }, SOFT));
+            // There are over a hundred keys; only those in sight are drawn.
+            if row.y > self.app.size.height || row.y + row.height < 0.0 {
+                continue;
+            }
+            let hint = if let Act::Code(c) = actions[i] { codes::hint(c) } else { String::new() };
+            let (hot, on) = (self.hot(id), self.m.fade(("act", g, i), if actions[i] == *now { 1.0 } else { 0.0 }, SOFT));
             self.pen.fill(square(row), mix(clear(self.k.plate2, hot), self.k.accent, on));
-            self.left(fit(&actions[i].0, 15.0, BODY, w - 90.0), x + inset, row.center_y(), 15.0, BODY, mix(self.k.ink, self.k.on, on));
-            self.pen.words(actions[i].1.clone(), x + w - 10.0, row.center_y(), 14.0, BODY, mix(self.k.muted, self.k.on, on), Side::Right);
+            self.left(fit(&actions[i].name(), 15.0, BODY, w - 90.0), x + inset, row.center_y(), 15.0, BODY, mix(self.k.ink, self.k.on, on));
+            self.pen.words(hint, x + w - 10.0, row.center_y(), 14.0, BODY, mix(self.k.muted, self.k.on, on), Side::Right);
             self.pen.hit(id, square(row), Grab);
         }
     }
@@ -610,14 +643,14 @@ impl Ui<'_> {
         self.left("Lights", x, r.y + 29.0, 19.0, BOLD, self.k.ink);
         self.close(r.x + r.width - 29.0, r.y + 29.0, Id::Close(Menu::Lights));
         self.choice("zone", rect(x, r.y + 56.0, w, 36.0), &[(Id::Zone(0), "Both"), (Id::Zone(1), "Logo"), (Id::Zone(2), "DPI lights")], app.zone);
-        let cell = (w - 8.0) / 3.0;
-        let all: Vec<_> = Fx::ALL.iter().enumerate().map(|(i, f)| (rect(x + (i % 3) as f32 * (cell + 4.0), r.y + 104.0 + (i / 3) as f32 * 40.0, cell, 36.0), Id::Fx(i), f.name().to_string())).collect();
+        let cell = (w - 4.0) / 2.0;
+        let all: Vec<_> = Fx::ALL.iter().enumerate().map(|(i, f)| (rect(x + (i % 2) as f32 * (cell + 4.0), r.y + 104.0 + (i / 2) as f32 * 40.0, cell, 36.0), Id::Fx(i), f.name().to_string())).collect();
         self.group("fx", &all, l.fx as usize, false, BODY);
 
         // Only what this effect has. Each part makes room as it comes.
         let mut y = r.y + 196.0;
         let board = (r.height - 196.0 - 160.0).clamp(80.0, 150.0);
-        for (n, on, tall) in [(0, l.fx.has_colour(), board + 62.0), (1, l.fx.has_speed(), 34.0), (2, l.fx != Fx::Off, 34.0)] {
+        for (n, on, tall) in [(0, l.fx.has_colour(), board + 62.0), (1, l.fx.moves(), 34.0), (2, l.fx.moves(), 34.0)] {
             let p = self.m.shown(("part", n), on);
             self.moved(Vector::new(0.0, if self.m.still.get() { 0.0 } else { -8.0 * (1.0 - p) }), p, on, |ui| match n {
                 0 => ui.colour(rect(x, y, w, board), l.hsv),
@@ -734,8 +767,7 @@ impl Ui<'_> {
         let rec = app.recording.is_some();
         let b = rect(right - 86.0, y, 86.0, 36.0);
         let on = self.m.fade("recording", if rec { 1.0 } else { 0.0 }, SOFT);
-        let red = Color::from_rgb8(0xE2, 0x4B, 0x3C);
-        self.pen.fill(cut(b, 8.0), mix(mix(self.k.plate2, self.k.plate3, self.hot(Id::Record)), red, on));
+        self.pen.fill(cut(b, 8.0), mix(mix(self.k.plate2, self.k.plate3, self.hot(Id::Record)), RED, on));
         self.mid(if rec { "Stop" } else { "Record" }, b, 15.0, MEDIUM, mix(self.k.ink, Color::WHITE, on));
         self.pen.hit(Id::Record, cut(b, 8.0), Pointer);
         self.choice("play", rect(b.x - 262.0, y, 254.0, 36.0), &[(Id::Play(0), "Once"), (Id::Play(1), "While held"), (Id::Play(2), "Toggle")], match m.play {
@@ -746,22 +778,25 @@ impl Ui<'_> {
 
         // The chosen step's own buttons stand at the end of the row, so the row never jumps.
         let y = r.y + 62.0;
-        let wait = app.step.is_some_and(|s| matches!(m.steps.get(s), Some(Step::Wait(_))));
+        let time = app.step.and_then(|s| m.steps.get(s).cloned()).and_then(|mut s| s.ms().copied());
         let p = self.m.shown("step", app.step.is_some());
-        let tools = if wait { 210.0 } else { 84.0 };
+        let tools = if time.is_some() { 278.0 } else { 84.0 };
         self.moved(Vector::ZERO, p, app.step.is_some(), |ui| {
-            if wait {
-                ui.button(rect(right - 210.0, y, 60.0, 36.0), Id::Shorter, "−10", true);
+            if let Some(ms) = time {
+                ui.button(rect(right - 278.0, y, 58.0, 36.0), Id::Shorter, "−10", true);
+                ui.mid(format!("{ms} ms"), rect(right - 220.0, y, 74.0, 36.0), 15.0, BODY, ui.k.ink);
                 ui.button(rect(right - 146.0, y, 58.0, 36.0), Id::Longer, "+10", true);
             }
             ui.button(rect(right - 84.0, y, 84.0, 36.0), Id::DropStep, "Remove", true);
         });
         let view = rect(r.x + 18.0, y - 2.0, right - r.x - 18.0 - (tools + 12.0) * p, 40.0);
         let sizes: Vec<f32> = m.steps.iter().map(|s| match s {
-            Step::Press(k) => width(k, 15.0, BOLD) + 40.0,
-            Step::Wait(ms) => width(&format!("{ms} ms"), 14.0, BODY) + 12.0,
+            Step::Wait(_) => width(&s.name(), 14.0, BODY) + 12.0,
+            _ => width(&s.name(), 15.0, BOLD) + 40.0,
         }).collect();
-        let total = sizes.iter().sum::<f32>() + 6.0 + 104.0;
+        let asks = app.capture == Some(Take::Step);
+        let add = if asks { "Press it now" } else { "Add step" };
+        let total = sizes.iter().sum::<f32>() + 6.0 + 124.0;
         let most = (total - view.width).max(0.0);
         let scroll = self.m.slide("steps", app.scroll.get(&STEPS).copied().unwrap_or(0.0).min(most), SOFT);
         self.pen.scroll(STEPS, view, most);
@@ -771,19 +806,19 @@ impl Ui<'_> {
                 let (id, b) = (Id::Step(i), rect(x, y, w, 36.0));
                 let (hot, on) = (ui.hot(id), ui.m.fade(("step", i), if app.step == Some(i) { 1.0 } else { 0.0 }, SOFT));
                 match s {
-                    Step::Press(k) => {
+                    Step::Press(..) | Step::Down(_) | Step::Up(_) => {
                         ui.pen.fill(lean(b), mix(mix(ui.k.plate2, ui.k.plate3, 0.5 + 0.5 * hot), ui.k.accent, on));
-                        ui.mid(k.clone(), b, 15.0, BOLD, mix(ui.k.ink, ui.k.on, on));
+                        ui.mid(s.name(), b, 15.0, BOLD, mix(ui.k.ink, ui.k.on, on));
                     }
-                    Step::Wait(ms) => {
+                    Step::Wait(_) => {
                         ui.pen.fill(square(rect(b.x + 1.0, b.y + 5.0, b.width - 2.0, 26.0)), clear(ui.k.accent, on));
-                        ui.mid(format!("{ms} ms"), b, 14.0, BODY, mix(mix(ui.k.muted, ui.k.ink, hot), ui.k.on, on));
+                        ui.mid(s.name(), b, 14.0, BODY, mix(mix(ui.k.muted, ui.k.ink, hot), ui.k.on, on));
                     }
                 }
                 ui.pen.hit(id, square(b), Pointer);
                 x += w;
             }
-            ui.button(rect(x + 6.0, y, 92.0, 36.0), Id::AddStep, "Add step", !rec);
+            ui.button(rect(x + 6.0, y, 112.0, 36.0), Id::AddStep, add, !rec);
         });
     }
 
@@ -791,7 +826,7 @@ impl Ui<'_> {
         let app = self.app;
         let mut x = r.x + 24.0;
         for (i, g) in app.doc.games.iter().enumerate() {
-            let (name, plays) = (fit(&g.name, 15.0, BOLD, 150.0), app.doc.profiles[g.profile].name.clone());
+            let (name, plays) = (fit(&g.name, 15.0, BOLD, 150.0), app.doc.profiles[app.doc.in_slot(g.slot).unwrap_or(0)].name.clone());
             let w = width(&name, 15.0, BOLD).max(width(&plays, 14.0, BODY).min(150.0)) + 72.0;
             let b = rect(x, r.y + 26.0, w, 60.0);
             let id = Id::Game(i);
@@ -810,12 +845,12 @@ impl Ui<'_> {
         let app = self.app;
         let r = Rectangle { width: PAGE, ..area(app.size) };
         self.panel(r, 6);
-        let tabs = ["Look", "Menus", "What's new", "About"];
+        let tabs = ["Look", "Menus", "Mouse", "What's new", "About"];
         let all: Vec<_> = tabs.iter().enumerate().map(|(i, t)| (rect(r.x + 16.0, r.y + 28.0 + i as f32 * 46.0, 154.0, 40.0), Id::Tab(i), t.to_string())).collect();
         self.group("settings", &all, app.tab, true, BOLD);
         self.button(rect(r.x + 24.0, r.y + r.height - 56.0, 96.0, 36.0), Id::Back, "Back", true);
         let inner = rect(r.x + 200.0, r.y + 28.0, r.width - 224.0, r.height - 48.0);
-        for (i, draw) in [(|u, r| u.look(r)) as fn(&mut Ui, Rectangle), |u, r| u.menus(r), |u, r| u.news(r), |u, r| u.about(r)].into_iter().enumerate() {
+        for (i, draw) in [(|u, r| u.look(r)) as fn(&mut Ui, Rectangle), |u, r| u.menus(r), |u, r| u.hardware(r), |u, r| u.news(r), |u, r| u.about(r)].into_iter().enumerate() {
             let on = app.tab == i;
             let p = self.m.shown(("tab page", i), on);
             // The old tab is gone before the new one is halfway in, so their words never mix.
@@ -871,6 +906,62 @@ impl Ui<'_> {
         self.left("On the mouse", r.x, y + 14.0, 19.0, BOLD, self.k.ink);
         self.switch(rect(r.x, y + 40.0, 300.0, 36.0), Id::AllLabels, "Show all labels", app.set.all_labels);
         self.switch(rect(r.x, y + 82.0, 300.0, 36.0), Id::Reopen, "Reopen menus on start", app.set.reopen);
+    }
+
+    fn hardware(&mut self, r: Rectangle) {
+        let app = self.app;
+        self.left("Logitech G502 HERO", r.x, r.y + 14.0, 19.0, BOLD, self.k.ink);
+        let on = app.link == Link::On;
+        for (i, (a, b)) in [("State", app.status().0), ("Firmware", if app.firmware.is_empty() { "Unknown" } else { &app.firmware })].into_iter().enumerate() {
+            let y = r.y + 56.0 + i as f32 * 32.0;
+            self.left(a, r.x, y, 15.0, BODY, self.k.muted);
+            self.left(b, r.x + 150.0, y, 15.0, BODY, self.k.ink);
+        }
+        for (i, (label, id, does, live)) in [
+            ("This profile", Id::Factory, "Factory settings", app.ready()),
+            ("Whole mouse", Id::Original, if app.sure { "Replace everything" } else { "Restore the backup" }, on && app.backup),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = r.y + 126.0 + i as f32 * 46.0;
+            self.left(label, r.x, y + 18.0, 15.0, BODY, self.k.ink);
+            self.button(rect(r.x + 150.0, y, 190.0, 36.0), id, does, live);
+        }
+    }
+
+    /// Before the mouse was ever read there's nothing to change.
+    fn gate(&mut self) {
+        let app = self.app;
+        let c = area(app.size).center();
+        if app.link != Link::Locked {
+            let r = rect(c.x - 190.0, c.y - 36.0, 380.0, 72.0);
+            self.pen.fill(cut(r, 14.0), self.k.plate);
+            let words = if app.link == Link::Gone { "Plug in your G502 HERO" } else { "Looking for your G502 HERO" };
+            return self.mid(words, r, 19.0, BOLD, self.k.ink);
+        }
+        let command = App::command();
+        // One long line, cut where it fits, as a terminal would.
+        let mut lines = vec![String::new()];
+        for ch in command.chars() {
+            let last = lines.len() - 1;
+            if width(&lines[last], 14.0, BODY) > 560.0 {
+                lines.push(ch.to_string());
+            } else {
+                lines[last].push(ch);
+            }
+        }
+        let h = 160.0 + lines.len() as f32 * 21.0;
+        let r = rect(c.x - 310.0, c.y - h / 2.0, 620.0, h);
+        self.pen.fill(cut(r, 14.0), self.k.plate);
+        self.left("Linux doesn't let this app use your mouse", r.x + 24.0, r.y + 34.0, 19.0, BOLD, self.k.ink);
+        self.left("Run this once in a terminal:", r.x + 24.0, r.y + 64.0, 15.0, BODY, self.k.ink);
+        let well = rect(r.x + 18.0, r.y + 82.0, r.width - 36.0, lines.len() as f32 * 21.0 + 16.0);
+        self.pen.fill(square(well), self.k.well);
+        for (i, l) in lines.into_iter().enumerate() {
+            self.left(l, well.x + 8.0, well.y + 18.0 + i as f32 * 21.0, 14.0, BODY, self.k.ink);
+        }
+        self.button(rect(r.x + r.width - 158.0, r.y + r.height - 50.0, 140.0, 36.0), Id::CopyCommand, "Copy command", true);
     }
 
     fn news(&mut self, r: Rectangle) {
@@ -931,7 +1022,7 @@ impl Ui<'_> {
                 let plain = matches!(&app.popup, Some(Popup::AddGame(w)) if w.is_empty());
                 for (i, s) in rows.iter().enumerate() {
                     let b = rect(r.x + 10.0, top + i as f32 * 36.0, r.width - 20.0, 36.0);
-                    let here = matches!(app.popup, Some(Popup::Game(g)) if app.doc.games[g].profile == i);
+                    let here = matches!(app.popup, Some(Popup::Game(g)) if app.doc.in_slot(app.doc.games[g].slot) == Some(i));
                     let hot = ui.hot(Id::Row(i));
                     ui.pen.fill(square(b), if here { ui.k.accent } else { clear(ui.k.plate3, hot) });
                     let ink = if here { ui.k.on } else if plain { ui.k.muted } else { ui.k.ink };
@@ -952,12 +1043,13 @@ impl Ui<'_> {
                 ui.mid(s.clone(), b, 15.0, MEDIUM, ui.k.on);
             });
         }
-        if let Some((s, at)) = &app.drag {
-            let w = width(s, 15.0, BOLD) + 30.0;
+        if let Some((act, at)) = &app.drag {
+            let s = act.name();
+            let w = width(&s, 15.0, BOLD) + 30.0;
             let b = rect(at.x + 12.0, at.y + 10.0, w, 34.0);
             self.pen.fill(cut(rect(b.x + 2.0, b.y + 4.0, w, 34.0), 8.0), clear(Color::BLACK, 0.35));
             self.pen.fill(cut(b, 8.0), self.k.accent);
-            self.mid(s.clone(), b, 15.0, BOLD, self.k.on);
+            self.mid(s, b, 15.0, BOLD, self.k.on);
         }
         if let Some(h) = app.focus.and_then(|f| self.pen.scene.hits.iter().rev().find(|h| h.id == f)) {
             let (ring, clip) = (h.shape.clone(), h.clip);

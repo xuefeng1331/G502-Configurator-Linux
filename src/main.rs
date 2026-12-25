@@ -1,14 +1,18 @@
+mod codes;
+mod memory;
 mod model;
+mod mouse;
 mod picture;
 mod settings;
 mod ui;
+mod worker;
 
-const HELP: &str = "usage: g502    open the app";
+const HELP: &str = "usage: g502 [--demo]\n\n--demo  open the app with a make-believe mouse";
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
-        None => {
-            if let Err(e) = ui::run() {
+        a @ (None | Some("--demo")) => {
+            if let Err(e) = ui::run(a.is_some()) {
                 eprintln!("g502: {e}");
                 std::process::exit(1);
             }
