@@ -1,13 +1,15 @@
 //! Draws the window: the mouse and its labels, the five menus, the settings page and what lies over them.
 
-use iced::mouse::Interaction::{Crosshair, Grab, Pointer, ResizingHorizontally};
+use std::hash::Hash;
+
+use iced::mouse::Interaction::{Crosshair, Grab, Pointer, ResizingHorizontally, Text};
 use iced::{Color, Font, Point, Rectangle, Vector};
 
 use super::draw::{BODY, BOLD, MEDIUM, Pen, Scene, Side, bounds, cut, fit, lean, rect, square, width, wrap};
 use super::motion::{ENTER, FAST, GLIDE, Motion, SOFT};
 use super::{ACCENTS, App, GROUNDS, Id, LIST, Link, NEWS, PAGE, Popup, STEPS, Take, area, frame};
 use crate::codes;
-use crate::model::{Act, BUTTONS, Fx, MAX_LEVELS, MAX_PROFILES, Play, RATES, Step, dpi_at};
+use crate::model::{Act, BUTTONS, Fx, MAX_LEVELS, MAX_PROFILES, Play, RATES, Step, dpi_at, rgb_of};
 use crate::picture::{lamp_area, shape};
 use crate::settings::{Menu, Moves, SIZES, VERSION, releases};
 
@@ -95,6 +97,10 @@ impl App {
         self.ready() && self.page.is_none() && self.set.open.contains(&m)
     }
 
+    fn strip_open(&self) -> bool {
+        Menu::ALL.into_iter().any(|m| m.at_bottom() && self.is_open(m))
+    }
+
     /// Where the search field goes, once the Buttons menu has arrived.
     pub fn search_at(&self) -> Option<Rectangle> {
         let a = area(self.size);
@@ -108,11 +114,11 @@ impl App {
         })
     }
 
-    /// Where the DPI field goes: over the chosen level's handle.
+    /// Where a number is typed: over the chosen level's handle, or over the colour's code.
     pub fn typing_at(&self) -> Option<Rectangle> {
-        self.typing.as_ref()?;
-        let r = self.spot(Id::Level(self.level))?;
-        Some(rect(r.center_x() - 35.0, r.y, 70.0, r.height))
+        let (id, _) = self.typing.as_ref()?;
+        let r = self.spot(*id)?;
+        Some(if *id == Id::Hex { r } else { rect(r.center_x() - 35.0, r.y, 70.0, r.height) })
     }
 
     /// The profile tabs: where each is, and the end of the last.
@@ -161,19 +167,12 @@ impl App {
         }
         ui.mouse();
         ui.pen.layer = 3;
-        let still = ui.m.still.get();
         for (m, from, draw) in [(Menu::Buttons, Vector::new(-32.0, 0.0), (|u| u.buttons()) as fn(&mut Ui)), (Menu::Lights, Vector::new(32.0, 0.0), |u| u.lights())] {
-            let on = self.is_open(m);
-            let p = ui.m.shown(("menu", m), on);
-            ui.moved(if still { Vector::ZERO } else { from * (1.0 - p) }, p, on, draw);
+            ui.come(("menu", m), self.is_open(m), from, draw);
         }
-        let on = Menu::ALL.into_iter().any(|m| m.at_bottom() && self.is_open(m));
-        let p = ui.m.shown("strip", on);
-        ui.moved(if still { Vector::ZERO } else { Vector::new(0.0, 32.0 * (1.0 - p)) }, p, on, |u| u.strip());
+        ui.come("strip", self.strip_open(), Vector::new(0.0, 32.0), |u| u.strip());
         ui.pen.layer = 4;
-        let on = self.page.is_some();
-        let p = ui.m.shown("page", on);
-        ui.moved(if still { Vector::ZERO } else { Vector::new(-32.0 * (1.0 - p), 0.0) }, p, on, |u| u.settings());
+        ui.come("page", self.page.is_some(), Vector::new(-32.0, 0.0), |u| u.settings());
         ui.pen.layer = 5;
         let p = ui.m.shown("gate", !self.ready());
         ui.moved(Vector::ZERO, p, true, |u| u.gate());
@@ -184,9 +183,20 @@ impl App {
 
 impl Ui<'_> {
     fn moved(&mut self, by: Vector, alpha: f32, live: bool, draw: impl FnOnce(&mut Ui)) {
+        self.lent(by, alpha, 1.0, live, draw);
+    }
+    /// Brings something in from a little way off, or takes it back there. Its words leave first and come last. How far in it is, 0 to 1.
+    fn come(&mut self, key: impl Hash + Copy, on: bool, from: Vector, draw: impl FnOnce(&mut Ui)) -> f32 {
+        let (p, ink) = (self.m.shown(key, on), self.m.words(key, on));
+        // What leaves without moving makes room for something in the same place, so all of it goes as fast as its words.
+        let alpha = if on || from != Vector::ZERO { p } else { ink };
+        self.lent(if self.m.still.get() { Vector::ZERO } else { from * (1.0 - p) }, alpha, ink, on, draw);
+        p
+    }
+    fn lent(&mut self, by: Vector, alpha: f32, ink: f32, live: bool, draw: impl FnOnce(&mut Ui)) {
         // The pen's state lives in the pen, so it's lent out for the while.
         let mut pen = std::mem::replace(&mut self.pen, Pen::new(self.app.size));
-        pen.moved(by, alpha, live, |p| {
+        pen.moved(by, alpha, ink, live, |p| {
             std::mem::swap(&mut self.pen, p);
             draw(self);
             std::mem::swap(&mut self.pen, p);
@@ -258,12 +268,16 @@ impl Ui<'_> {
         self.pen.hit(id, square(r), Pointer);
     }
 
-    fn slider(&mut self, r: Rectangle, id: Id, label: &str, t: f32, value: String) {
+    fn slider(&mut self, r: Rectangle, id: Id, label: &str, t: f32, value: String, ends: Option<[Color; 2]>) {
         self.left(label, r.x, r.center_y(), 15.0, BODY, self.k.ink);
         self.pen.words(value, r.x + r.width, r.center_y(), 15.0, BODY, self.k.ink, Side::Right);
         let b = rect(r.x + 88.0, r.center_y() - 3.0, r.width - 146.0, 6.0);
-        self.pen.fill(square(b), self.k.well);
-        self.pen.fill(square(rect(b.x, b.y, b.width * t, b.height)), self.k.accent);
+        if let Some([from, to]) = ends {
+            self.pen.slope(square(b), Point::new(b.x, b.y), Point::new(b.x + b.width, b.y), &[(0.0, from), (1.0, to)]);
+        } else {
+            self.pen.fill(square(b), self.k.well);
+            self.pen.fill(square(rect(b.x, b.y, b.width * t, b.height)), self.k.accent);
+        }
         let grow = 1.0 + self.hot(id);
         self.pen.fill(lean(rect(b.x + b.width * t - 9.0 - grow, b.center_y() - 8.0 - grow, 18.0 + 2.0 * grow, 16.0 + 2.0 * grow)), self.k.accent);
         self.pen.hit(id, square(rect(b.x, r.y, b.width, r.height)), ResizingHorizontally);
@@ -425,7 +439,7 @@ impl Ui<'_> {
             let accent = bytes(app.accent());
             for b in 0..11 {
                 let drop = app.drag.is_some() && target(b);
-                let strong = ui.m.fade(("chosen", b), if (picking && b == app.sel) || drop { 1.0 } else { 0.0 }, SOFT);
+                let strong = ui.m.fade(("chosen", b), if (picking && app.sel == Some(b)) || drop { 1.0 } else { 0.0 }, SOFT);
                 let weak = ui.m.fade(("under", b), if target(b) { 1.0 } else { 0.0 }, FAST);
                 if weak > 0.0 && strong < 1.0 {
                     let h = app.pic.hover(b);
@@ -457,9 +471,9 @@ impl Ui<'_> {
         self.pen.layer = 2;
         let mut order: Vec<u8> = (0..11).collect();
         // The chosen one is drawn over the others.
-        order.sort_by_key(|&b| (picking && b == app.sel, target(b)));
+        order.sort_by_key(|&b| (picking && app.sel == Some(b), target(b)));
         for b in order {
-            let chosen = picking && b == app.sel;
+            let chosen = picking && app.sel == Some(b);
             let shown = chosen || target(b) || app.drag.is_some() || ((picking || app.page.is_some()) && app.set.all_labels);
             let p = self.m.shown(("label", b), shown);
             self.moved(Vector::ZERO, if p > 0.0 { 1.0 } else { 0.0 }, shown, |ui| ui.label(b, (x, y, f), p, chosen, app.drag.is_some() && target(b)));
@@ -469,7 +483,7 @@ impl Ui<'_> {
     fn lamp(&mut self, z: usize, place: &impl Fn(Rectangle) -> Rectangle, lit: f32) {
         let app = self.app;
         let l = app.doc.profiles[app.cur].light[z];
-        let held = matches!(app.press, Some((Id::Board | Id::Hue | Id::Bright, _)));
+        let held = matches!(app.press, Some((Id::Board | Id::Hue | Id::Rgb(_) | Id::Bright, _)));
         let t = app.born.elapsed().as_secs_f32() / (f32::from(l.tenths) / 10.0);
         let runs = !self.m.still.get();
         // On the mouse even dark colours glow, so the picture is brighter than the number.
@@ -547,7 +561,7 @@ impl Ui<'_> {
         let r = rect(a.x, a.y, 262.0, a.height - 120.0);
         self.panel(r, 3);
         let (x, w) = (r.x + 16.0, 230.0);
-        self.left(BUTTONS[app.sel as usize], x, r.y + 29.0, 19.0, BOLD, self.k.ink);
+        self.left(app.sel.map_or("Choose a button", |b| BUTTONS[b as usize]), x, r.y + 29.0, 19.0, BOLD, self.k.ink);
         self.close(r.x + r.width - 29.0, r.y + 29.0, Id::Close(Menu::Buttons));
         self.choice("bank", rect(x, r.y + 56.0, w, 36.0), &[(Id::Bank(0), "Normal"), (Id::Bank(1), "G-Shift")], app.bank);
         // Until the real field is there, and while a list lies over it.
@@ -558,15 +572,18 @@ impl Ui<'_> {
         }
         let asks = app.capture == Some(Take::Button);
         let b = rect(x, r.y + 146.0, w, 36.0);
-        let (hot, on) = (self.hot(Id::Capture), self.m.fade("capture", if asks { 1.0 } else { 0.0 }, SOFT));
-        self.pen.fill(cut(b, 8.0), mix(mix(self.k.plate2, self.k.plate3, hot), self.k.accent, on));
-        self.mid(if asks { "Press it now" } else { "Press a key or shortcut" }, b, 15.0, MEDIUM, mix(self.k.ink, self.k.on, on));
-        self.pen.hit(Id::Capture, cut(b, 8.0), Pointer);
+        if asks {
+            self.pen.fill(cut(b, 8.0), self.k.accent);
+            self.mid("Press it now", b, 15.0, MEDIUM, self.k.on);
+            self.pen.hit(Id::Capture, cut(b, 8.0), Pointer);
+        } else {
+            self.button(b, Id::Capture, "Press a key or shortcut", app.sel.is_some());
+        }
         let view = rect(x - 6.0, r.y + 190.0, w + 12.0, r.height - 190.0 - 48.0);
         self.switch(rect(x, r.y + r.height - 42.0, w, 34.0), Id::AllLabels, "Show all labels", app.set.all_labels);
 
         let query = app.search.trim().to_lowercase();
-        let now = &app.doc.profiles[app.cur].binds[app.bank][app.sel as usize];
+        let now = app.sel.map(|b| &app.doc.profiles[app.cur].binds[app.bank][b as usize]);
         let scroll = self.m.slide("list", app.scroll.get(&LIST).copied().unwrap_or(0.0), SOFT);
         self.pen.hit(LIST, square(view), iced::mouse::Interaction::default());
         let mut height = 0.0;
@@ -610,7 +627,7 @@ impl Ui<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn actions(&mut self, g: usize, actions: &[Act], found: &[usize], now: &Act, x: f32, y: f32, w: f32, inset: f32) {
+    fn actions(&mut self, g: usize, actions: &[Act], found: &[usize], now: Option<&Act>, x: f32, y: f32, w: f32, inset: f32) {
         for (n, &i) in found.iter().enumerate() {
             let (id, row) = (Id::Act(g, i), rect(x, y + n as f32 * 33.0, w, 33.0));
             // There are over a hundred keys; only those in sight are drawn.
@@ -618,7 +635,7 @@ impl Ui<'_> {
                 continue;
             }
             let hint = if let Act::Code(c) = actions[i] { codes::hint(c) } else { String::new() };
-            let (hot, on) = (self.hot(id), self.m.fade(("act", g, i), if actions[i] == *now { 1.0 } else { 0.0 }, SOFT));
+            let (hot, on) = (self.hot(id), self.m.fade(("act", g, i), if now == Some(&actions[i]) { 1.0 } else { 0.0 }, SOFT));
             self.pen.fill(square(row), mix(clear(self.k.plate2, hot), self.k.accent, on));
             self.left(fit(&actions[i].name(), 15.0, BODY, w - 90.0), x + inset, row.center_y(), 15.0, BODY, mix(self.k.ink, self.k.on, on));
             self.pen.words(hint, x + w - 10.0, row.center_y(), 14.0, BODY, mix(self.k.muted, self.k.on, on), Side::Right);
@@ -637,7 +654,9 @@ impl Ui<'_> {
     fn lights(&mut self) {
         let app = self.app;
         let a = area(app.size);
-        let r = rect(a.x + a.width - 290.0, a.y, 290.0, (a.height - 120.0).min(506.0));
+        // All of it fits beside a bottom menu too; without one there's more room for the board.
+        let tall = (a.height - if app.strip_open() { 120.0 } else { 0.0 }).min(538.0);
+        let r = rect(a.x + a.width - 290.0, a.y, 290.0, self.m.slide("lights", tall, ENTER));
         self.panel(r, 4);
         let (x, w, l) = (r.x + 16.0, 258.0, app.light());
         self.left("Lights", x, r.y + 29.0, 19.0, BOLD, self.k.ink);
@@ -648,14 +667,14 @@ impl Ui<'_> {
         self.group("fx", &all, l.fx as usize, false, BODY);
 
         // Only what this effect has. Each part makes room as it comes.
-        let mut y = r.y + 196.0;
-        let board = (r.height - 196.0 - 160.0).clamp(80.0, 150.0);
-        for (n, on, tall) in [(0, l.fx.has_colour(), board + 62.0), (1, l.fx.moves(), 34.0), (2, l.fx.moves(), 34.0)] {
-            let p = self.m.shown(("part", n), on);
-            self.moved(Vector::new(0.0, if self.m.still.get() { 0.0 } else { -8.0 * (1.0 - p) }), p, on, |ui| match n {
+        let mut y = r.y + 188.0;
+        let moves = l.fx.moves();
+        let board = (r.height - 332.0 - 56.0 * self.m.shown(("part", 1), moves)).clamp(36.0, 150.0);
+        for (n, on, tall) in [(0, l.fx.has_colour(), board + 136.0), (1, moves, 28.0), (2, moves, 28.0)] {
+            let p = self.come(("part", n), on, Vector::new(0.0, -8.0), |ui| match n {
                 0 => ui.colour(rect(x, y, w, board), l.hsv),
-                1 => ui.slider(rect(x, y, w, 30.0), Id::Speed, "Speed", f32::from(200 - l.tenths.min(200)) / 190.0, format!("{:.1} s", f32::from(l.tenths) / 10.0)),
-                _ => ui.slider(rect(x, y, w, 30.0), Id::Bright, "Brightness", f32::from(l.bright) / 100.0, format!("{}%", l.bright)),
+                1 => ui.slider(rect(x, y, w, 28.0), Id::Speed, "Speed", f32::from(200 - l.tenths.min(200)) / 190.0, format!("{:.1} s", f32::from(l.tenths) / 10.0), None),
+                _ => ui.slider(rect(x, y, w, 28.0), Id::Bright, "Brightness", f32::from(l.bright) / 100.0, format!("{}%", l.bright), None),
             });
             y += tall * p;
         }
@@ -669,16 +688,31 @@ impl Ui<'_> {
         let at = Point::new((b.x + s * b.width).clamp(b.x + 9.0, b.x + b.width - 9.0), (b.y + (1.0 - v) * b.height).clamp(b.y + 9.0, b.y + b.height - 9.0));
         self.pen.ring(diamond(at, 10.0), 3.6, clear(Color::BLACK, 0.45));
         self.pen.ring(diamond(at, 10.0), 2.0, Color::WHITE);
-        let t = rect(b.x, b.y + b.height + 10.0, b.width, 14.0);
+        let t = rect(b.x, b.y + b.height + 8.0, b.width, 14.0);
         let stops: Vec<_> = (0..=6).map(|i| (i as f32 / 6.0, hsv(i as f32 / 6.0, 1.0, 1.0))).collect();
         self.pen.slope(square(t), Point::new(t.x, t.y), Point::new(t.x + t.width, t.y), &stops);
         let k = (t.x + h * t.width).clamp(t.x + 4.0, t.x + t.width - 4.0);
         self.pen.fill(square(rect(k - 4.0, t.y - 4.0, 8.0, 22.0)), clear(Color::BLACK, 0.45));
         self.pen.fill(square(rect(k - 3.0, t.y - 3.0, 6.0, 20.0)), Color::WHITE);
         self.pen.hit(Id::Hue, square(rect(t.x, t.y - 4.0, t.width, 22.0)), ResizingHorizontally);
-        let c = bytes(hsv(h, s, v));
-        self.left("Colour", b.x, t.y + 32.0, 15.0, BODY, self.k.ink);
-        self.pen.words(format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]), b.x + b.width, t.y + 32.0, 15.0, BODY, self.k.ink, Side::Right);
+        let c = rgb_of([h, s, v]);
+        let field = rect(b.x + b.width - 84.0, t.y + 22.0, 84.0, 30.0);
+        self.left("Hex code", b.x, field.center_y(), 15.0, BODY, self.k.ink);
+        self.pen.words("#", field.x - 7.0, field.center_y(), 15.0, BODY, self.k.muted, Side::Right);
+        let hot = self.hot(Id::Hex);
+        self.pen.fill(square(field), self.k.well);
+        self.pen.ring(square(field.shrink(1.0)), 2.0, clear(self.k.plate3, hot));
+        self.mid(hex_code(c), field, 15.0, BODY, self.k.ink);
+        self.pen.hit(Id::Hex, square(field), Text);
+        for (i, name) in ["Red", "Green", "Blue"].into_iter().enumerate() {
+            let end = |v: u8| {
+                let mut c = c;
+                c[i] = v;
+                Color::from_rgb8(c[0], c[1], c[2])
+            };
+            let r = rect(b.x, field.y + 34.0 + i as f32 * 24.0, b.width, 24.0);
+            self.slider(r, Id::Rgb(i), name, f32::from(c[i]) / 255.0, c[i].to_string(), Some([end(0), end(255)]));
+        }
     }
 
     fn strip(&mut self) {
@@ -688,8 +722,7 @@ impl Ui<'_> {
         self.panel(r, 5);
         for (m, draw) in [(Menu::Dpi, (|u, r| u.dpi(r)) as fn(&mut Ui, Rectangle)), (Menu::Macros, |u, r| u.macros(r)), (Menu::Games, |u, r| u.games(r))] {
             let on = app.set.open.contains(&m);
-            let p = self.m.shown(("strip", m), on);
-            self.moved(Vector::ZERO, p, on, |ui| {
+            self.come(("strip", m), on, Vector::ZERO, |ui| {
                 draw(ui, r);
                 ui.close(r.x + r.width - 29.0, r.y + 25.0, Id::Close(m));
             });
@@ -852,10 +885,7 @@ impl Ui<'_> {
         let inner = rect(r.x + 200.0, r.y + 28.0, r.width - 224.0, r.height - 48.0);
         for (i, draw) in [(|u, r| u.look(r)) as fn(&mut Ui, Rectangle), |u, r| u.menus(r), |u, r| u.hardware(r), |u, r| u.news(r), |u, r| u.about(r)].into_iter().enumerate() {
             let on = app.tab == i;
-            let p = self.m.shown(("tab page", i), on);
-            // The old tab is gone before the new one is halfway in, so their words never mix.
-            let p = if on { p } else { (p * 2.0 - 1.0).max(0.0) };
-            self.moved(Vector::new(0.0, if on && !self.m.still.get() { 10.0 * (1.0 - p) } else { 0.0 }), p, on, |ui| draw(ui, inner));
+            self.come(("tab page", i), on, Vector::new(0.0, if on { 10.0 } else { 0.0 }), |ui| draw(ui, inner));
         }
     }
 
@@ -1063,6 +1093,10 @@ impl Ui<'_> {
             }
         }
     }
+}
+
+pub fn hex_code([r, g, b]: [u8; 3]) -> String {
+    format!("{r:02X}{g:02X}{b:02X}")
 }
 
 fn diamond(o: Point, r: f32) -> Vec<Point> {

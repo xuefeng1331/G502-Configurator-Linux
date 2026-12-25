@@ -18,6 +18,8 @@ pub enum Order {
     /// Shown at once, not stored.
     Light([LightBytes; 2]),
     Select(usize),
+    /// Uses this DPI level, by its place in the profile.
+    Level(usize),
     /// Puts back what was on the mouse before this app first wrote to it.
     Restore,
 }
@@ -27,9 +29,11 @@ pub enum News {
     Ready(Orders),
     Locked,
     Gone,
-    Found { memory: Arc<Memory>, slot: usize, firmware: String, backup: bool },
-    /// The mouse changed its profile by itself.
-    Slot(usize),
+    Found { memory: Arc<Memory>, slot: usize, level: usize, firmware: String, backup: bool },
+    /// The mouse changed its profile by itself, and uses this DPI level there.
+    Slot(usize, usize),
+    /// The mouse changed its DPI level by itself.
+    Level(usize),
     Saved(Arc<Memory>),
     Failed(String),
     /// The window with this class is in front now.
@@ -141,7 +145,7 @@ impl<T: FnMut(News) -> bool> Worker<T> {
 
     fn found(&mut self, m: &mut Mouse) -> Result<Memory, Fail> {
         let now = m.memory()?;
-        let news = News::Found { memory: Arc::new(now.clone()), slot: m.slot()?, firmware: m.firmware.clone(), backup: self.file.exists() };
+        let news = News::Found { memory: Arc::new(now.clone()), slot: m.slot()?, level: m.level()?, firmware: m.firmware.clone(), backup: self.file.exists() };
         (self.tell)(news);
         Ok(now)
     }
@@ -169,6 +173,11 @@ impl<T: FnMut(News) -> bool> Worker<T> {
                         Err(Fail::Gone) => return Err(Fail::Gone),
                         r => chosen = r.is_ok().then_some(*s),
                     },
+                    Order::Level(n) => {
+                        if m.step(*n) == Err(Fail::Gone) {
+                            return Err(Fail::Gone);
+                        }
+                    }
                     Order::Save(to) => self.save(&mut m, &mut now, |_| Ok((**to).clone()))?,
                     Order::Restore => {
                         let file = self.file.clone();
@@ -180,8 +189,11 @@ impl<T: FnMut(News) -> bool> Worker<T> {
             if std::mem::take(&mut m.moved) {
                 let slot = m.slot()?;
                 if chosen != Some(slot) {
-                    (self.tell)(News::Slot(slot));
+                    (self.tell)(News::Slot(slot, m.level()?));
                 }
+            }
+            if std::mem::take(&mut m.stepped) {
+                (self.tell)(News::Level(m.level()?));
             }
         }
     }
@@ -329,6 +341,20 @@ mod tests {
         d.orders.send(Order::Save(Arc::new(memory.with(&Doc::sample()).unwrap())));
         assert!(matches!(d.next(), News::Failed(why) if why.contains("Another program")));
         assert!(matches!(d.next(), News::Found { memory, .. } if memory.sectors[1][0] == 2));
+    }
+
+    #[test]
+    fn the_dpi_level_goes_both_ways() {
+        let d = desk("level");
+        assert!(matches!(d.next(), News::Found { level: 0, .. }));
+        d.orders.send(Order::Level(1));
+        // Its own DPI button: it says so, whatever else is going on.
+        d.orders.send(Order::Level(4));
+        d.fake.lock().unwrap().says = Some(std::array::from_fn(|i| *[0x11, 0xff, 12, 0x10, 1].get(i).unwrap_or(&0)));
+        d.orders.send(Order::Level(1));
+        assert!(matches!(d.next(), News::Level(1)), "an unused place is refused");
+        assert_eq!(d.fake.lock().unwrap().level, 1);
+        assert!(d.news.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
     #[test]

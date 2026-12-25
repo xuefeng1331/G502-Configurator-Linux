@@ -11,7 +11,7 @@ fn with(set: Settings, size: Size) -> App {
     a
 }
 fn found(a: &mut App, m: Memory, slot: usize) {
-    let _ = a.update(Message::News(News::Found { memory: Arc::new(m), slot, firmware: "U1".into(), backup: true }));
+    let _ = a.update(Message::News(News::Found { memory: Arc::new(m), slot, level: 0, firmware: "U1".into(), backup: true }));
 }
 const USUAL: Size = Size::new(1240.0, 760.0);
 
@@ -52,6 +52,20 @@ impl App {
     }
     fn hit_key(&mut self, k: Named, m: Modifiers) {
         let _ = self.update(Message::Key(Key::Named(k), m, false, None));
+        self.wait();
+    }
+    fn typed_now(&self) -> Option<&str> {
+        self.typing.as_ref().map(|t| t.1.as_str())
+    }
+    /// The words on the screen now.
+    fn words(&self) -> Vec<&str> {
+        self.scene.layers.iter().flatten().filter_map(|(_, op)| if let draw::Op::Words(w) = op { Some(w.s.as_str()) } else { None }).collect()
+    }
+    fn click_background(&mut self) {
+        let p = Point::new(self.size.width - 30.0, 100.0);
+        assert_eq!(self.at(p), None);
+        let _ = self.update(Message::Press(None, p));
+        let _ = self.update(Message::Release(None));
         self.wait();
     }
     fn bound(&self, b: u8) -> String {
@@ -104,14 +118,14 @@ fn every_button_and_label_picks_its_own_button() {
     a.tap(Id::Menu(Menu::Buttons));
     for b in 0..11 {
         a.tap(Id::Tag(b));
-        assert_eq!(a.sel, b);
-        a.sel = 0;
+        assert_eq!(a.sel, Some(b));
+        a.sel = Some(0);
         a.hit_key(Named::Escape, Modifiers::empty());
         let p = a.middle(Id::Button(b));
         let hit = a.at(p);
         assert_eq!(hit, Some(Id::Button(b)));
         a.tap(Id::Button(b));
-        assert_eq!((a.sel, a.set.open.as_slice()), (b, &[Menu::Buttons][..]));
+        assert_eq!((a.sel, a.set.open.as_slice()), (Some(b), &[Menu::Buttons][..]));
     }
 }
 
@@ -121,7 +135,7 @@ fn an_action_can_be_dragged_and_undone_and_the_last_left_click_stays() {
     a.tap(Id::Menu(Menu::Buttons));
     let old = a.bound(2);
     a.drag_to(Id::Act(3, 1), Id::Button(2));
-    assert_eq!((a.bound(2).as_str(), a.sel, a.undo.len()), ("Paste", 2, 1));
+    assert_eq!((a.bound(2).as_str(), a.sel, a.undo.len()), ("Paste", Some(2), 1));
     let _ = a.update(Message::Key(Key::Character("z".into()), Modifiers::CTRL, false, None));
     assert_eq!(a.bound(2), old);
     let _ = a.update(Message::Key(Key::Character("z".into()), Modifiers::CTRL | Modifiers::SHIFT, false, None));
@@ -159,21 +173,21 @@ fn a_dpi_level_can_be_typed() {
     a.tap(Id::Menu(Menu::Dpi));
     let dpi = |a: &App| a.doc.profiles[a.cur].dpi.clone();
     a.tap(Id::Level(0));
-    assert_eq!(a.typing.as_deref(), Some("800"));
-    let _ = a.update(Message::Dpi("1a630".into()));
-    assert_eq!(a.typing.as_deref(), Some("1630"));
+    assert_eq!(a.typed_now(), Some("800"));
+    let _ = a.update(Message::Typed("1a630".into()));
+    assert_eq!(a.typed_now(), Some("1630"));
     let _ = a.update(Message::Named);
     assert_eq!((dpi(&a), a.level, a.undo.len()), (vec![1200, 1650], 1, 1), "snaps to 50 and stays in order");
     a.tap(Id::Level(0));
-    let _ = a.update(Message::Dpi("400".into()));
+    let _ = a.update(Message::Typed("400".into()));
     a.hit_key(Named::Escape, Modifiers::empty());
     assert_eq!((dpi(&a), a.set.open.len()), (vec![1200, 1650], 1), "Esc only leaves the field");
     a.tap(Id::Level(0));
-    let _ = a.update(Message::Dpi("1650".into()));
+    let _ = a.update(Message::Typed("1650".into()));
     a.tap(Id::Rate(0));
     assert!(dpi(&a) == [1200, 1650] && a.toast.is_some(), "two levels are never the same");
     a.tap(Id::Level(1));
-    let _ = a.update(Message::Dpi("99999".into()));
+    let _ = a.update(Message::Typed("99999".into()));
     a.tap(Id::Rate(1));
     assert_eq!(dpi(&a), [1200, 25_600], "clicking elsewhere keeps it");
     a.drag_to(Id::Level(0), Id::Level(1));
@@ -268,6 +282,16 @@ fn the_scale_settles_at_every_window_size() {
     }
 }
 
+#[test]
+fn a_small_window_keeps_its_menus_on_start() {
+    let open = vec![Menu::Buttons, Menu::Lights, Menu::Dpi];
+    let mut a = with(Settings { moves: Moves::Less, open: open.clone(), ..Settings::default() }, USUAL);
+    for _ in 0..3 {
+        screen(&mut a, 900.0, 560.0);
+    }
+    assert_eq!(a.set.open, open);
+}
+
 /// A key going down, as the window hears it.
 fn down(a: &mut App, k: Physical, m: Modifiers) {
     let _ = a.update(Message::Key(Key::Unidentified, m, false, Some(k)));
@@ -360,7 +384,7 @@ fn a_change_saves_itself_once_it_has_settled() {
     let _ = a.update(Message::News(News::Saved(Arc::new(to))));
     a.a_second_later();
     let all: Vec<Order> = heard.try_iter().collect();
-    let [Order::Save(m)] = &all[..] else { panic!("{}", all.len()) };
+    let [Order::Level(1), Order::Save(m)] = &all[..] else { panic!("{}", all.len()) };
     let _ = a.update(Message::News(News::Saved(m.clone())));
     assert_eq!((a.status().0, m.read(&a.doc.macros).profiles[0].rate), ("Saved", 125));
     a.tap(Id::Undo);
@@ -376,14 +400,161 @@ fn lights_and_profiles_show_on_the_mouse_at_once() {
     a.tap(Id::Fx(3));
     assert!(matches!(heard.try_iter().collect::<Vec<_>>()[..], [Order::Light([[3, ..], [1, ..]])]));
     a.tap(Id::Profile(1));
-    assert!(matches!(heard.try_iter().collect::<Vec<_>>()[..], [Order::Select(1)]));
+    assert!(matches!(heard.try_iter().collect::<Vec<_>>()[..], [Order::Select(1), Order::Level(_)]));
     a.tap(Id::Profile(0));
-    assert!(matches!(heard.try_iter().collect::<Vec<_>>()[..], [Order::Select(0), Order::Light(_)]), "with the colour that isn't saved yet");
-    let _ = a.update(Message::News(News::Slot(2)));
+    assert!(matches!(heard.try_iter().collect::<Vec<_>>()[..], [Order::Select(0), Order::Level(_), Order::Light(_)]), "with the colour that isn't saved yet");
+    let _ = a.update(Message::News(News::Slot(2, 0)));
     assert_eq!((a.cur, heard.try_iter().count()), (2, 0), "the mouse's own button moves the tab");
     // A new profile isn't on the mouse yet, so it can't be chosen there.
     a.tap(Id::AddProfile);
     assert_eq!((a.doc.profiles[a.cur].slot, a.doc.profiles[a.cur].name.as_str(), heard.try_iter().count()), (3, "Profile 4", 0));
+}
+
+#[test]
+fn the_chosen_dpi_level_is_the_one_the_mouse_uses() {
+    let (mut a, heard, _ear) = wired();
+    let orders = || heard.try_iter().collect::<Vec<_>>();
+    a.tap(Id::Menu(Menu::Dpi));
+    a.tap(Id::Level(1));
+    assert!(matches!(orders()[..], [Order::Level(1)]), "a click changes it on the mouse");
+    // The mouse's own DPI button moves the mark, and nothing is sent back.
+    let _ = a.update(Message::News(News::Level(0)));
+    assert_eq!((a.level, a.typing.is_none(), orders().len()), (0, true, 0));
+    // A new level can't be used before it's stored.
+    a.tap(Id::AddLevel);
+    let new = a.level;
+    assert_ne!(new, 0);
+    assert_eq!(orders().len(), 0);
+    a.a_second_later();
+    let [Order::Save(m)] = &orders()[..] else { panic!() };
+    let _ = a.update(Message::News(News::Saved(m.clone())));
+    assert!(matches!(orders()[..], [Order::Level(n)] if n == new));
+    // A change that isn't about DPI leaves the level alone.
+    a.tap(Id::Rate(0));
+    a.a_second_later();
+    let [Order::Save(m)] = &orders()[..] else { panic!() };
+    let _ = a.update(Message::News(News::Saved(m.clone())));
+    assert_eq!(orders().len(), 0);
+    // Each profile starts at its own level, and one chosen on the mouse at the mouse's.
+    a.tap(Id::Profile(1));
+    assert_eq!(a.level, a.doc.profiles[1].start);
+    assert!(matches!(orders()[..], [Order::Select(1), Order::Level(n)] if n == a.level));
+    let _ = a.update(Message::News(News::Slot(0, 1)));
+    assert_eq!((a.cur, a.level, orders().len()), (0, 1, 0));
+}
+
+#[test]
+fn a_level_being_dragged_is_not_taken_away() {
+    let (mut a, heard, _ear) = wired();
+    a.tap(Id::Menu(Menu::Dpi));
+    let p = a.middle(Id::Level(1));
+    let _ = a.update(Message::Press(Some(Id::Level(1)), p));
+    let _ = a.update(Message::News(News::Level(0)));
+    assert_eq!(a.level, 1);
+    assert!(matches!(heard.try_iter().last(), Some(Order::Level(1))), "the mouse goes along instead");
+}
+
+#[test]
+fn a_colour_can_be_typed_or_mixed_for_each_light() {
+    let mut a = app(USUAL);
+    a.tap(Id::Lamp(0));
+    let rgb = |a: &App, z: usize| rgb_of(a.doc.profiles[a.cur].light[z].hsv);
+    let dpi = rgb(&a, 1);
+    a.tap(Id::Hex);
+    let _ = a.update(Message::Typed("#ff8000".into()));
+    assert_eq!((a.typed_now(), rgb(&a, 0), rgb(&a, 1)), (Some("FF8000"), [255, 128, 0], dpi), "shown at once, and only on the logo");
+    let _ = a.update(Message::Typed("0f8".into()));
+    let _ = a.update(Message::Named);
+    assert_eq!((a.typing.is_none(), rgb(&a, 0)), (true, [0, 255, 136]));
+    a.wait();
+    a.tap(Id::Hex);
+    let _ = a.update(Message::Typed("12".into()));
+    a.tap(Id::Zone(0));
+    assert_eq!(rgb(&a, 0), [0, 255, 136]);
+    assert!(a.toast.is_some());
+    // Both lights take the colour that's shown.
+    let undo = a.undo.len();
+    a.drag_to(Id::Rgb(2), Id::Hex);
+    assert_eq!((rgb(&a, 0), rgb(&a, 1), a.undo.len()), ([0, 255, 255], [0, 255, 255], undo + 1));
+    a.focus = Some(Id::Rgb(0));
+    a.hit_key(Named::ArrowRight, Modifiers::empty());
+    assert_eq!(rgb(&a, 1), [1, 255, 255]);
+    // Black and back: the board doesn't lose its place.
+    let hue = a.light().hsv[0];
+    a.paint([0, 0, 0]);
+    assert_eq!((rgb(&a, 0), a.light().hsv[0]), ([0, 0, 0], hue));
+}
+
+#[test]
+fn the_lights_menu_holds_everything_it_shows() {
+    for size in [SMALLEST, USUAL, Size::new(1111.0, 691.0), Size::new(1894.0, 1026.0)] {
+        for strip in [false, true] {
+            for fx in 0..Fx::ALL.len() {
+                let mut a = app(size);
+                a.tap(Id::Menu(Menu::Lights));
+                if strip {
+                    a.tap(Id::Menu(Menu::Dpi));
+                }
+                a.tap(Id::Fx(fx));
+                let all: Vec<_> = a.scene.hits.iter().map(|h| (h.id, draw::bounds(&h.shape))).collect();
+                let panel = all.iter().find(|h| h.0 == Id::Panel(4)).unwrap().1;
+                let parts: Vec<_> = all.iter().filter(|h| matches!(h.0, Id::Fx(_) | Id::Board | Id::Hue | Id::Hex | Id::Rgb(_) | Id::Speed | Id::Bright)).collect();
+                for (i, (id, r)) in parts.iter().enumerate() {
+                    assert!(r.y >= panel.y && r.y + r.height <= panel.y + panel.height, "{id:?} leaves the menu at {size:?}, {strip}, {fx}");
+                    for (other, q) in &parts[i + 1..] {
+                        assert!(r.shrink(0.5).intersection(&q.shrink(0.5)).is_none(), "{id:?} over {other:?} at {size:?}, {strip}, {fx}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_click_on_the_background_lets_go_of_the_button() {
+    let mut a = app(USUAL);
+    a.tap(Id::Button(4));
+    assert!(a.scene.hit(&Id::Tag(4)).is_some());
+    a.click_background();
+    assert_eq!((a.sel, a.set.open.as_slice()), (None, &[Menu::Buttons][..]), "the menu stays");
+    assert!(a.scene.hit(&Id::Tag(4)).is_none() && a.scene.hit(&Id::Capture).is_none() && a.words().contains(&"Choose a button"));
+    let doc = a.doc.clone();
+    a.fold = Some(3);
+    a.wait();
+    a.tap(Id::Act(3, 1));
+    assert!(a.doc == doc && a.toast.is_some());
+    a.drag_to(Id::Act(3, 1), Id::Button(5));
+    assert_eq!((a.sel, a.bound(5).as_str()), (Some(5), "Paste"));
+}
+
+#[test]
+fn the_words_of_two_menus_never_mix() {
+    // Something only one of them says.
+    let marks = [(Menu::Dpi, "Reports per second"), (Menu::Macros, "While held"), (Menu::Games, "Switch by game")];
+    for moves in [Moves::Full, Moves::Less] {
+        let mut a = with(Settings { moves, ..Settings::default() }, USUAL);
+        a.wait();
+        a.tap(Id::Menu(Menu::Dpi));
+        for (from, to) in [(0, 1), (1, 2), (2, 0)] {
+            let _ = a.click(Id::Menu(marks[to].0));
+            let start = a.motion.now.get();
+            let mut seen = Vec::new();
+            for ms in (0..=250).step_by(5) {
+                let _ = a.update(Message::Frame(start + Duration::from_millis(ms)));
+                let here = [from, to].map(|m| a.words().contains(&marks[m].1));
+                assert_ne!(here, [true, true], "{ms} ms after leaving {:?}", marks[from].0);
+                seen.push(here);
+            }
+            assert_eq!((seen[0], seen[50]), ([true, false], [false, true]));
+        }
+        a.tap(Id::Menu(Menu::Buttons));
+        let _ = a.click(Id::Gear);
+        let start = a.motion.now.get();
+        for ms in (0..=250).step_by(5) {
+            let _ = a.update(Message::Frame(start + Duration::from_millis(ms)));
+            assert!(!(a.words().contains(&"Shortcuts") && a.words().contains(&"Highlight")), "{ms} ms after opening the settings");
+        }
+    }
 }
 
 #[test]

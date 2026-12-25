@@ -55,6 +55,9 @@ impl Memory {
     pub fn factory_profile(&self, slot: usize) -> Profile {
         load(&self.factory[slot], slot, Act::Code)
     }
+    pub fn levels(&self, slot: usize) -> [u16; MAX_LEVELS] {
+        levels(self.profile(slot))
+    }
     pub fn lights(&self, slot: usize) -> [LightBytes; 2] {
         load(self.profile(slot), slot, Act::Code).light.map(light_bytes)
     }
@@ -259,10 +262,15 @@ fn presses(steps: Vec<Step>) -> Vec<Step> {
     out
 }
 
+/// The DPI levels as they stand in a profile, unused places too.
+fn levels(s: &Sector) -> [u16; MAX_LEVELS] {
+    std::array::from_fn(|i| u16::from_le_bytes([s[3 + i * 2], s[4 + i * 2]]))
+}
+
 fn load(s: &Sector, slot: usize, mut act: impl FnMut(Code) -> Act) -> Profile {
     let mut bank = |from: usize| std::array::from_fn(|b| act(s[from + b * 4..from + b * 4 + 4].try_into().unwrap_or(OFF)));
     let binds = [bank(BUTTONS), bank(BUTTONS + 64)];
-    let raw: Vec<u16> = (0..MAX_LEVELS).map(|i| u16::from_le_bytes([s[3 + i * 2], s[4 + i * 2]])).collect();
+    let raw = levels(s);
     let mut dpi: Vec<u16> = raw.iter().copied().filter(|&v| v > 0 && v < 0xffff).collect();
     dpi.sort_unstable();
     dpi.dedup();

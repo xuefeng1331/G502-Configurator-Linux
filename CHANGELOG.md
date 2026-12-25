@@ -9,10 +9,12 @@
 - Drag a DPI level, or click it and type the number.
 - Up to five profiles. Click the open one to rename, copy or delete it.
 - Reads your mouse and saves each change to it by itself, a second after you stop. The first time, it keeps a backup of what was there.
-- Light colours show on the mouse while you pick them.
+- The marked DPI level is the one your mouse uses. Click another to switch the mouse to it, or press its DPI buttons and watch the mark follow.
+- Pick light colours on the board, with red, green and blue sliders, or by typing a hex code. They show on the mouse at once.
 - Put any key or shortcut on a button: click "Press a key or shortcut", then press it.
 - Record macros with the real timing, including keys you hold.
 - Switch profiles by game on Hyprland, while the app is open.
+- Click the background to let go of the chosen button.
 - Undo and Redo for every change.
 - Bring back a profile's factory settings, or the whole backup, in Settings.
 - Settings for colours, size, motion and which menus the bar shows. The mouse stays in view and shows each change.

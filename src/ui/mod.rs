@@ -18,7 +18,7 @@ use iced::{Color, Element, Event, Fill, Point, Rectangle, Size, Subscription, Ta
 
 use crate::codes::{self, Code};
 use crate::memory::{LightBytes, Memory, light_bytes};
-use crate::model::{Act, DOUBLE, Doc, Fx, Game, Light, MAX_PROFILES, Macro, OFF, Play, RATES, Step, TAP, dpi_from};
+use crate::model::{Act, DOUBLE, Doc, Fx, Game, Light, MAX_PROFILES, Macro, OFF, Play, RATES, Step, TAP, dpi_from, hsv_of, rgb_of};
 use crate::picture::Picture;
 use crate::settings::{Menu, Moves, SIZES, Settings, State, VERSION};
 use crate::worker::{self, News, Order, Orders};
@@ -68,6 +68,9 @@ pub enum Id {
     Fx(usize),
     Board,
     Hue,
+    /// The colour's code, and its red, green and blue.
+    Hex,
+    Rgb(usize),
     Speed,
     Bright,
     Rail,
@@ -129,8 +132,8 @@ pub enum Message {
     KeyUp(Physical),
     Search(String),
     Name(String),
-    /// A DPI value being typed.
-    Dpi(String),
+    /// A DPI value or a colour's code being typed.
+    Typed(String),
     Named,
     News(News),
     Close,
@@ -182,9 +185,10 @@ pub struct App {
     pub cur: usize,
     pub bank: usize,
     /// The chosen button.
-    pub sel: u8,
+    pub sel: Option<u8>,
     /// 0 both lights, 1 the logo, 2 the DPI lights.
     pub zone: usize,
+    /// The chosen DPI level. The mouse uses it too, and moves it with its own buttons.
     pub level: usize,
     pub mac: usize,
     pub step: Option<usize>,
@@ -202,8 +206,8 @@ pub struct App {
     /// This press already made its undo step.
     changed: bool,
     pub popup: Option<Popup>,
-    /// What's typed so far for the chosen DPI level.
-    pub typing: Option<String>,
+    /// What's typed so far, for a DPI level or the colour's code.
+    pub typing: Option<(Id, String)>,
     /// The open settings tab.
     pub page: Option<usize>,
     pub tab: usize,
@@ -220,6 +224,8 @@ pub struct App {
     pub backup: bool,
     /// The profile and the lights the mouse shows now.
     live: Option<(usize, [LightBytes; 2])>,
+    /// The DPI level the mouse uses, by its place in the stored profile. None when it has to be told.
+    at: Option<usize>,
     /// When something last changed that isn't on the mouse yet.
     dirty: Option<Instant>,
     saving: bool,
@@ -282,7 +288,7 @@ impl App {
             doc: if demo { Doc::sample() } else { plain },
             cur: 0,
             bank: 0,
-            sel: 4,
+            sel: Some(4),
             zone: 0,
             level: 0,
             mac: 0,
@@ -312,6 +318,7 @@ impl App {
             firmware: String::new(),
             backup: false,
             live: None,
+            at: None,
             dirty: None,
             saving: false,
             broken: false,
@@ -402,12 +409,13 @@ impl App {
                 self.closing = true;
             }
             Message::Resized(size) => {
-                self.size = size;
+                // iced's sizes are already divided by our own scale.
+                let was = self.scale;
+                self.window = size * was;
+                self.rescale();
+                self.size = if self.scale == was { size } else { self.window * (1.0 / self.scale) };
                 self.make_room();
                 self.motion.jump.set(true);
-                // iced's sizes are already divided by our own scale.
-                self.window = size * self.scale;
-                self.rescale();
             }
             Message::Hover(id) => self.over = id,
             Message::Press(id, at) => self.pressed(id, at),
@@ -426,7 +434,7 @@ impl App {
                 self.scroll.remove(&LIST);
             }
             Message::Name(s) => self.name = s.chars().take(24).collect(),
-            Message::Dpi(s) => self.typing = Some(s.chars().filter(char::is_ascii_digit).take(5).collect()),
+            Message::Typed(s) => self.typed(&s),
             Message::Named => {
                 self.finish_typing();
                 self.close_popup();
@@ -483,7 +491,7 @@ impl App {
                     (self.broken, self.dirty) = (true, Some(Instant::now()));
                 }
             }
-            News::Found { memory, slot, firmware, backup } => {
+            News::Found { memory, slot, level, firmware, backup } => {
                 // Changes made while it was unplugged stay, unless something else changed the mouse.
                 let keep = !std::mem::take(&mut self.reload) && (std::mem::take(&mut self.broken) || self.mem.as_ref() == Some(&memory));
                 if !keep {
@@ -497,15 +505,25 @@ impl App {
                 }
                 self.live = Some((slot, memory.lights(slot)));
                 (self.link, self.mem, self.firmware, self.backup) = (Link::On, Some(memory), firmware, backup);
-                (self.saving, self.trouble) = (false, None);
+                (self.saving, self.trouble, self.at) = (false, None, Some(level));
+                self.follow();
             }
-            News::Slot(slot) if self.live.is_some_and(|l| l.0 == slot) => {}
-            News::Slot(slot) => {
-                self.live = self.mem.as_ref().map(|m| (slot, m.lights(slot)));
-                self.home = None;
-                self.show_slot(slot);
+            News::Slot(slot, level) => {
+                if self.live.is_none_or(|l| l.0 != slot) {
+                    self.live = self.mem.as_ref().map(|m| (slot, m.lights(slot)));
+                    self.home = None;
+                    self.show_slot(slot);
+                }
+                self.at = Some(level);
+                self.follow();
+            }
+            News::Level(level) => {
+                self.at = Some(level);
+                self.follow();
             }
             News::Saved(memory) => {
+                // Its levels may stand in other places now.
+                self.at = self.at.filter(|_| self.live.zip(self.mem.as_ref()).is_some_and(|(l, m)| m.levels(l.0) == memory.levels(l.0)));
                 // The mouse now shows what was stored.
                 self.live = self.live.map(|l| (l.0, memory.lights(l.0))).filter(|l| memory.on(l.0));
                 (self.mem, self.saving, self.trouble, self.backup) = (Some(memory), false, None, true);
@@ -534,8 +552,28 @@ impl App {
 
     fn show_slot(&mut self, slot: usize) {
         if let Some(i) = self.doc.in_slot(slot).filter(|&i| i != self.cur) {
-            (self.cur, self.popup, self.typing) = (i, None, None);
-            self.settle();
+            (self.popup, self.typing) = (None, None);
+            self.go(i);
+        }
+    }
+
+    /// Shows another profile, at the level the mouse starts it with.
+    fn go(&mut self, profile: usize) {
+        (self.cur, self.level) = (profile, self.doc.profiles[profile].start);
+        self.settle();
+    }
+
+    /// Chooses the level the mouse uses, unless that one is just being changed here.
+    fn follow(&mut self) {
+        let (Some(mem), Some((slot, _)), Some(at)) = (&self.mem, self.live, self.at) else { return };
+        let p = &self.doc.profiles[self.cur];
+        if p.slot != slot || matches!(self.press, Some((Id::Level(_), _))) {
+            return;
+        }
+        let now = mem.levels(slot).get(at).and_then(|v| p.dpi.iter().position(|d| d == v));
+        if let Some(level) = now.filter(|&l| l != self.level) {
+            self.level = level;
+            self.typing = self.typing.take().filter(|t| t.0 == Id::Hex);
         }
     }
 
@@ -568,14 +606,21 @@ impl App {
         }
     }
 
-    /// Has the mouse show the chosen profile, and its lights as they are here.
+    /// Has the mouse use the chosen profile and DPI level, and show its lights as they are here.
     fn sync(&mut self) {
         let (Link::On, Some(mem)) = (self.link, &self.mem) else { return };
         let p = &self.doc.profiles[self.cur];
         // While it's saving, the mouse chooses the profile by itself. One that's new isn't on it yet.
         if self.live.is_none_or(|l| l.0 != p.slot) && !self.saving && mem.on(p.slot) {
             self.live = Some((p.slot, mem.lights(p.slot)));
+            self.at = None;
             self.order(Order::Select(p.slot));
+        }
+        // A level that isn't stored yet follows once it is.
+        let level = mem.levels(p.slot).iter().position(|&v| v == p.dpi[self.level]);
+        if level.is_some() && level != self.at && !self.saving && self.live.is_some_and(|l| l.0 == p.slot) {
+            self.at = level;
+            level.into_iter().for_each(|l| self.order(Order::Level(l)));
         }
         let lights = p.light.map(light_bytes);
         if self.live.is_some_and(|l| l.0 == p.slot && l.1 != lights) {
@@ -644,14 +689,15 @@ impl App {
         g
     }
 
-    fn bind(&mut self, button: u8, act: Act) {
+    fn bind(&mut self, button: Option<u8>, act: Act) {
+        let Some(button) = button else { return self.say("Choose a button first") };
         let (bank, b) = (self.bank, button as usize);
         let mut test = self.doc.clone();
         test.bind(self.cur, bank, b, act.clone());
         if !test.profiles[self.cur].can_click() {
             return self.say("One button has to stay Left click");
         }
-        self.sel = button;
+        self.sel = Some(button);
         self.edit(|d, p| d.bind(p, bank, b, act));
     }
 
@@ -673,6 +719,24 @@ impl App {
     fn relight(&mut self, change: impl Fn(&mut Light)) {
         let zones = self.zones();
         self.edit(|d, p| zones.iter().for_each(|&z| change(&mut d.profiles[p].light[z])));
+    }
+    /// Gives the chosen lights one colour, made from the one they show now.
+    fn tint(&mut self, change: impl FnOnce([f32; 3]) -> [f32; 3]) {
+        let hsv = change(self.light().hsv);
+        self.relight(|l| l.hsv = hsv);
+    }
+    fn paint(&mut self, c: [u8; 3]) {
+        // Grey has no hue and black no strength either, so the board stays where it was.
+        self.tint(|old| match hsv_of(c) {
+            [_, _, 0.0] => [old[0], old[1], 0.0],
+            [_, 0.0, v] => [old[0], 0.0, v],
+            new => new,
+        });
+    }
+    fn mix(&mut self, part: usize, change: impl FnOnce(u8) -> u8) {
+        let mut c = rgb_of(self.light().hsv);
+        c[part] = change(c[part]);
+        self.paint(c);
     }
 
     fn open(&mut self, m: Menu, on: bool) {
@@ -699,7 +763,7 @@ impl App {
     }
 
     fn choose(&mut self, button: u8) {
-        self.sel = button;
+        self.sel = Some(button);
         let now = &self.doc.profiles[self.cur].binds[self.bank][button as usize];
         self.fold = self.groups().iter().position(|g| g.1.contains(now));
         self.search.clear();
@@ -735,9 +799,34 @@ impl App {
         if named { iced::widget::operation::focus("name").chain(iced::widget::operation::select_all("name")) } else { Task::none() }
     }
 
-    /// Sets the chosen level to what was typed.
+    fn type_in(&mut self, id: Id, now: String) -> Task<Message> {
+        self.typing = Some((id, now));
+        iced::widget::operation::focus("typed").chain(iced::widget::operation::select_all("typed"))
+    }
+
+    fn typed(&mut self, s: &str) {
+        let Some((id, now)) = &mut self.typing else { return };
+        if *id != Id::Hex {
+            *now = s.chars().filter(char::is_ascii_digit).take(5).collect();
+            return;
+        }
+        *now = s.chars().filter(char::is_ascii_hexdigit).take(6).collect::<String>().to_ascii_uppercase();
+        if let Some(c) = colour(now).filter(|_| now.len() == 6) {
+            self.paint(c);
+        }
+    }
+
+    /// Uses what was typed.
     fn finish_typing(&mut self) {
-        let Some(v) = self.typing.take().and_then(|s| s.parse::<f32>().ok()).map(crate::model::step_dpi) else { return };
+        let Some((id, typed)) = self.typing.take() else { return };
+        if id == Id::Hex {
+            return match colour(&typed) {
+                Some(c) => self.paint(c),
+                None if typed.is_empty() => {}
+                None => self.say("A hex code has 6 characters"),
+            };
+        }
+        let Some(v) = typed.parse::<f32>().ok().map(crate::model::step_dpi) else { return };
         let i = self.level;
         if self.doc.profiles[self.cur].dpi.iter().enumerate().any(|(j, &d)| j != i && d == v) {
             return self.say(format!("There is already a level at {v}"));
@@ -761,6 +850,13 @@ impl App {
             return;
         }
         self.press = id.map(|id| (id, at));
+        // The background lets go of what's chosen.
+        if id.is_none() {
+            self.step = None;
+            if self.set.open.contains(&Menu::Buttons) && self.page.is_none() {
+                self.sel = None;
+            }
+        }
         if id == Some(Id::Rail) {
             let v = dpi_from(self.along(Id::Rail, at));
             let mut new = None;
@@ -790,9 +886,10 @@ impl App {
             Id::Board => {
                 let Some(b) = self.scene.hit(&id).map(|h| draw::bounds(&h.shape)) else { return };
                 let v = 1.0 - ((at.y - b.y) / b.height).clamp(0.0, 1.0);
-                self.relight(|l| (l.hsv[1], l.hsv[2]) = (t, v));
+                self.tint(|h| [h[0], t, v]);
             }
-            Id::Hue => self.relight(|l| l.hsv[0] = t.min(0.9999)),
+            Id::Hue => self.tint(|h| [t.min(0.9999), h[1], h[2]]),
+            Id::Rgb(i) => self.mix(i, |_| (t * 255.0).round() as u8),
             Id::Speed => self.relight(|l| l.tenths = 200 - (t * 190.0).round() as u16),
             Id::Bright => self.relight(|l| l.bright = (t * 100.0).round().max(1.0) as u8),
             _ => {}
@@ -819,7 +916,7 @@ impl App {
         self.over = over;
         if let Some((action, _)) = self.drag.take() {
             if let Some(Id::Button(b) | Id::Tag(b)) = over {
-                self.bind(b, action);
+                self.bind(Some(b), action);
             }
             return Task::none();
         }
@@ -835,8 +932,8 @@ impl App {
         match id {
             Id::Profile(i) if i == self.cur => return self.show_popup(Popup::Profile),
             Id::Profile(i) => {
-                (self.cur, self.home) = (i, None);
-                self.settle();
+                self.home = None;
+                self.go(i);
             }
             Id::AddProfile => {
                 let mut at = None;
@@ -941,10 +1038,10 @@ impl App {
             Id::Row(i) => self.pick_row(i),
             Id::Level(i) => {
                 self.level = i;
-                self.typing = Some(self.doc.profiles[self.cur].dpi[i].to_string());
-                return iced::widget::operation::focus("dpi").chain(iced::widget::operation::select_all("dpi"));
+                return self.type_in(id, self.doc.profiles[self.cur].dpi[i].to_string());
             }
-            Id::Rail | Id::Board | Id::Hue | Id::Speed | Id::Bright | Id::Panel(_) => {}
+            Id::Hex => return self.type_in(id, scene::hex_code(rgb_of(self.light().hsv))),
+            Id::Rail | Id::Board | Id::Hue | Id::Rgb(_) | Id::Speed | Id::Bright | Id::Panel(_) => {}
         }
         Task::none()
     }
@@ -1162,8 +1259,9 @@ impl App {
         };
         let by = x + y;
         match self.focus {
-            Some(Id::Board) => self.relight(|l| (l.hsv[1], l.hsv[2]) = ((l.hsv[1] + x * 0.02).clamp(0.0, 1.0), (l.hsv[2] + y * 0.02).clamp(0.0, 1.0))),
-            Some(Id::Hue) => self.relight(|l| l.hsv[0] = (l.hsv[0] + by * 0.01).rem_euclid(1.0)),
+            Some(Id::Board) => self.tint(|h| [h[0], (h[1] + x * 0.02).clamp(0.0, 1.0), (h[2] + y * 0.02).clamp(0.0, 1.0)]),
+            Some(Id::Hue) => self.tint(|h| [(h[0] + by * 0.01).rem_euclid(1.0), h[1], h[2]]),
+            Some(Id::Rgb(i)) => self.mix(i, |v| if by > 0.0 { v.saturating_add(1) } else { v.saturating_sub(1) }),
             Some(Id::Speed) => self.relight(|l| l.tenths = (f32::from(l.tenths) - by * 5.0).clamp(10.0, 200.0) as u16),
             Some(Id::Bright) => self.relight(|l| l.bright = (f32::from(l.bright) + by * 5.0).clamp(1.0, 100.0) as u8),
             Some(Id::Level(i)) => {
@@ -1199,9 +1297,16 @@ impl App {
         };
         all.push(field(self.search_at(), "search", "Search actions", &self.search, Message::Search, false));
         all.push(field(self.name_at(), "name", "Name", &self.name, Message::Name, false));
-        all.push(field(self.typing_at(), "dpi", "", self.typing.as_deref().unwrap_or_default(), Message::Dpi, true));
+        all.push(field(self.typing_at(), "typed", "", self.typing.as_ref().map_or("", |t| &t.1), Message::Typed, true));
         stack(all).width(Fill).height(Fill).into()
     }
+}
+
+/// The colour of a hex code with 6 characters, or 3 as on the web.
+fn colour(code: &str) -> Option<[u8; 3]> {
+    let long = if code.len() == 3 { code.chars().flat_map(|c| [c, c]).collect() } else { code.to_string() };
+    let n = u32::from_str_radix(&long, 16).ok().filter(|_| long.len() == 6)?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
 /// The windows open now, from Hyprland. Empty on other desktops.

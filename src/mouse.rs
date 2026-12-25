@@ -50,6 +50,8 @@ pub struct Mouse {
     pub firmware: String,
     /// The mouse said its profile changed.
     pub moved: bool,
+    /// The mouse said its DPI level changed.
+    pub stepped: bool,
 }
 
 /// The mouse's control interface among everything that's plugged in.
@@ -78,7 +80,7 @@ impl Mouse {
     }
 
     pub fn over(io: File) -> Result<Mouse, Fail> {
-        let mut m = Mouse { io, lights: 0, profiles: 0, firmware: String::new(), moved: false };
+        let mut m = Mouse { io, lights: 0, profiles: 0, firmware: String::new(), moved: false, stepped: false };
         let mut feature = |code: u16| {
             let i = m.ask(0, 0, &code.to_be_bytes())?[0];
             if i == 0 { Err(Fail::Refused(9)) } else { Ok(i) }
@@ -104,7 +106,8 @@ impl Mouse {
         match self.io.read(&mut r) {
             Ok(0) => Err(Fail::Gone),
             Ok(_) => {
-                self.moved |= r[1] == WIRED && r[2] == self.profiles && r[3] == 0;
+                let says = |event: u8| r[1] == WIRED && r[2] == self.profiles && r[3] == event << 4;
+                (self.moved, self.stepped) = (self.moved | says(0), self.stepped | says(1));
                 Ok(Some(std::array::from_fn(|i| r[i])))
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
@@ -197,6 +200,14 @@ impl Mouse {
         self.ask(self.profiles, 3, &[0, slot as u8 + 1]).map(drop)
     }
 
+    /// The DPI level in use, by its place in the profile.
+    pub fn level(&mut self) -> Result<usize, Fail> {
+        Ok(self.ask(self.profiles, 11, &[])?[0] as usize)
+    }
+    pub fn step(&mut self, level: usize) -> Result<(), Fail> {
+        self.ask(self.profiles, 12, &[level as u8]).map(drop)
+    }
+
     /// Shows lights at once without storing them. The logo's, then the DPI lights'.
     pub fn light(&mut self, both: [LightBytes; 2]) -> Result<(), Fail> {
         for (z, l) in both.iter().enumerate() {
@@ -221,6 +232,9 @@ pub mod fake {
     pub struct Fake {
         pub memory: Memory,
         pub slot: usize,
+        pub level: usize,
+        /// Something it says by itself, before its next answer.
+        pub says: Option<[u8; 20]>,
         pub lights: [LightBytes; 2],
         /// Which sectors were written, in order.
         pub wrote: Vec<usize>,
@@ -240,7 +254,7 @@ pub mod fake {
             ends.map(|fd| File::from_raw_fd(OwnedFd::from_raw_fd(fd).into_raw_fd()))
         };
         let lights = memory.lights(0);
-        let fake = Arc::new(Mutex::new(Fake { memory, slot: 0, lights, wrote: Vec::new(), drop: None, life: None, open: None }));
+        let fake = Arc::new(Mutex::new(Fake { memory, slot: 0, level: 0, says: None, lights, wrote: Vec::new(), drop: None, life: None, open: None }));
         let shared = fake.clone();
         std::thread::spawn(move || {
             let mut its = its;
@@ -254,7 +268,11 @@ pub mod fake {
                     *n -= 1;
                 }
                 let a = f.answer(&q);
+                let says = f.says.take();
                 drop(f);
+                if says.is_some_and(|s| its.write_all(&s).is_err()) {
+                    return;
+                }
                 let mut r = [0; 20];
                 r[..4].copy_from_slice(&q[..4]);
                 match a {
@@ -304,13 +322,20 @@ pub mod fake {
                     if slot >= 5 || !self.memory.on(slot) {
                         return Err(2);
                     }
-                    (self.slot, self.lights) = (slot, self.memory.lights(slot));
+                    (self.slot, self.level, self.lights) = (slot, 0, self.memory.lights(slot));
                 }
                 (12, 4) => a[1] = self.slot as u8 + 1,
                 (12, 5) => {
                     let at = (p[2] as usize) << 8 | p[3] as usize;
                     let s = if sector > 0x100 { self.memory.factory.get(sector - 0x101) } else { self.memory.sectors.get(sector) };
                     a.copy_from_slice(s.and_then(|s| s.get(at..at + 16)).ok_or(3)?);
+                }
+                (12, 11) => a[0] = self.level as u8,
+                (12, 12) => {
+                    if self.memory.levels(self.slot).get(p[0] as usize).is_none_or(|&v| v == 0) {
+                        return Err(2);
+                    }
+                    self.level = p[0] as usize;
                 }
                 (12, 6) if sector < SECTORS && p[2..6] == [0, 0, 1, 0] => self.open = Some((sector, Vec::new())),
                 (12, 7) => {
@@ -403,6 +428,19 @@ mod tests {
         println!("profile {:?} in use", m.slot());
         println!("{:#?}", mem.read(&[]).profiles);
         println!("like the saved original: {}", mem == original());
+    }
+
+    /// `cargo test real_mouse_steps -- --ignored`: uses each DPI level for a moment, and stores nothing.
+    #[test]
+    #[ignore = "needs a G502 HERO"]
+    fn real_mouse_steps_through_its_levels() {
+        let mut m = Mouse::open().unwrap();
+        let (slot, was) = (m.slot().unwrap(), m.level().unwrap());
+        let there: Vec<usize> = (0..5).filter(|&i| m.memory().unwrap().levels(slot)[i] > 0).collect();
+        let used: Vec<_> = there.iter().map(|&i| m.step(i).and_then(|()| m.level())).collect();
+        m.step(was).unwrap();
+        println!("levels {there:?}, used {used:?}, back at {:?}", m.level());
+        assert_eq!(used, there.into_iter().map(Ok).collect::<Vec<_>>());
     }
 
     /// `cargo test real_mouse_writes -- --ignored`: switches profile 5 on with lights of its own, looks, and puts everything back.

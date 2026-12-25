@@ -156,6 +156,8 @@ pub struct Pen {
     pub layer: usize,
     shift: Vector,
     alpha: f32,
+    /// How strong words are on top of that.
+    ink: f32,
     clip: Option<Rectangle>,
     /// Whether what's drawn can be used: not while it leaves.
     live: bool,
@@ -163,17 +165,17 @@ pub struct Pen {
 
 impl Pen {
     pub fn new(size: Size) -> Pen {
-        Pen { scene: Scene { size, ..Scene::default() }, layer: 0, shift: Vector::ZERO, alpha: 1.0, clip: None, live: true }
+        Pen { scene: Scene { size, ..Scene::default() }, layer: 0, shift: Vector::ZERO, alpha: 1.0, ink: 1.0, clip: None, live: true }
     }
 
-    pub fn moved(&mut self, by: Vector, alpha: f32, live: bool, draw: impl FnOnce(&mut Pen)) {
+    pub fn moved(&mut self, by: Vector, alpha: f32, ink: f32, live: bool, draw: impl FnOnce(&mut Pen)) {
         if alpha <= 0.003 {
             return;
         }
-        let old = (self.shift, self.alpha, self.live);
-        (self.shift, self.alpha, self.live) = (old.0 + by, old.1 * alpha, old.2 && live);
+        let old = (self.shift, self.alpha, self.ink, self.live);
+        (self.shift, self.alpha, self.ink, self.live) = (old.0 + by, old.1 * alpha, old.2 * ink, old.3 && live);
         draw(self);
-        (self.shift, self.alpha, self.live) = old;
+        (self.shift, self.alpha, self.ink, self.live) = old;
     }
 
     pub fn clipped(&mut self, to: Rectangle, draw: impl FnOnce(&mut Pen)) {
@@ -226,7 +228,7 @@ impl Pen {
         }
     }
     pub fn words(&mut self, s: impl Into<String>, x: f32, y: f32, size: f32, font: Font, color: Color, side: Side) {
-        let color = self.faded(color);
+        let color = self.faded(Color { a: color.a * self.ink, ..color });
         if color.a > 0.003 {
             let at = Point::new(x, y) + self.shift;
             self.put(Op::Words(Words { s: s.into(), at, size, font, color, side }));

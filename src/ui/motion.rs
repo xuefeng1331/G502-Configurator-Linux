@@ -6,6 +6,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+/// How long words take to leave. The next ones wait for that.
+pub const WORDS: u16 = 60;
 pub const FAST: u16 = 100;
 pub const SOFT: u16 = 150;
 pub const ENTER: u16 = 200;
@@ -26,6 +28,7 @@ struct Track {
     from: f32,
     to: f32,
     start: Instant,
+    wait: u16,
     ms: u16,
     /// Speeding up on the way out, slowing down on the way in.
     leaving: bool,
@@ -33,12 +36,12 @@ struct Track {
 
 impl Track {
     fn at(&self, now: Instant) -> f32 {
-        let t = if self.ms == 0 { 1.0 } else { (now.saturating_duration_since(self.start).as_secs_f32() * 1000.0 / f32::from(self.ms)).min(1.0) };
+        let t = if self.ms == 0 { 1.0 } else { ((now.saturating_duration_since(self.start).as_secs_f32() * 1000.0 - f32::from(self.wait)) / f32::from(self.ms)).clamp(0.0, 1.0) };
         let p = if self.leaving { t.powi(3) } else { 1.0 - (1.0 - t).powi(4) };
         if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * p }
     }
     fn moving(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.start) < Duration::from_millis(u64::from(self.ms))
+        now.saturating_duration_since(self.start) < Duration::from_millis(u64::from(self.wait + self.ms))
     }
 }
 
@@ -60,17 +63,17 @@ impl Motion {
         Motion { tracks: RefCell::default(), now: Cell::new(Instant::now()), moving: Cell::new(false), slow: Cell::new(false), still: Cell::new(false), jump: Cell::new(false) }
     }
 
-    fn track(&self, key: impl Hash, first: f32, to: f32, ms: u16, leaving: bool) -> f32 {
+    fn track(&self, key: impl Hash, first: f32, to: f32, (wait, ms): (u16, u16), leaving: bool) -> f32 {
         let mut h = DefaultHasher::new();
         key.hash(&mut h);
         let now = self.now.get();
         let mut tracks = self.tracks.borrow_mut();
-        let t = tracks.entry(h.finish()).or_insert(Track { from: first, to: first, start: now, ms: 0, leaving });
+        let t = tracks.entry(h.finish()).or_insert(Track { from: first, to: first, start: now, wait: 0, ms: 0, leaving });
         if t.to != to {
-            *t = Track { from: t.at(now), to, start: now, ms, leaving };
+            *t = Track { from: t.at(now), to, start: now, wait, ms, leaving };
         }
         if self.jump.get() {
-            t.ms = 0;
+            (t.wait, t.ms) = (0, 0);
         }
         if t.moving(now) {
             self.moving.set(true);
@@ -80,23 +83,29 @@ impl Motion {
 
     /// Goes to a new place. The first place is no move.
     pub fn slide(&self, key: impl Hash, to: f32, ms: u16) -> f32 {
-        self.track(key, to, to, if self.still.get() { 0 } else { ms }, false)
+        self.track(key, to, to, (0, if self.still.get() { 0 } else { ms }), false)
     }
 
     /// Fades to a new strength or colour.
     pub fn fade(&self, key: impl Hash, to: f32, ms: u16) -> f32 {
-        self.track(key, to, to, if self.still.get() { ms.min(FAST) } else { ms }, false)
+        self.track(key, to, to, (0, if self.still.get() { ms.min(FAST) } else { ms }), false)
     }
 
     /// Arrives in 200 ms, leaves in 150: how far in it is, 0 to 1.
     pub fn shown(&self, key: impl Hash, on: bool) -> f32 {
         let ms = if on { ENTER } else { SOFT };
-        self.track(key, if on { 1.0 } else { 0.0 }, if on { 1.0 } else { 0.0 }, if self.still.get() { FAST } else { ms }, !on)
+        self.track(key, if on { 1.0 } else { 0.0 }, if on { 1.0 } else { 0.0 }, (0, if self.still.get() { FAST } else { ms }), !on)
+    }
+
+    /// The same for the words on it: they leave before anything else does and come once the old ones are gone, so the words of two menus never mix.
+    pub fn words(&self, key: impl Hash, on: bool) -> f32 {
+        let to = if on { 1.0 } else { 0.0 };
+        self.track(("words", key), to, to, if on { (WORDS, if self.still.get() { FAST } else { ENTER } - WORDS) } else { (0, WORDS) }, false)
     }
 
     /// The same, but it also arrives the first time it's asked for.
     pub fn arrives(&self, key: impl Hash, ms: u16) -> f32 {
-        self.track(key, 0.0, 1.0, if self.still.get() { FAST } else { ms }, false)
+        self.track(key, 0.0, 1.0, (0, if self.still.get() { FAST } else { ms }), false)
     }
 
     /// Forgets something, so it can arrive again.
