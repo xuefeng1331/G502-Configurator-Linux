@@ -9,7 +9,7 @@ use iced::advanced::text::Paragraph as _;
 use iced::font::{Family, Weight};
 use iced::widget::canvas::{self, Frame, LineCap, LineJoin, Path, Stroke, gradient};
 use iced::widget::image::Handle;
-use iced::{Color, Event, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector, alignment, mouse, window};
+use iced::{Color, Event, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse, window};
 
 use super::{Id, Message};
 use crate::picture::{Piece, inside};
@@ -150,37 +150,20 @@ pub fn bounds(shape: &[Point]) -> Rectangle {
     rect(a.x, a.y, b.x - a.x, b.y - a.y)
 }
 
-/// Draws into a scene. What it draws can be moved, faded and clipped as a whole.
+/// Draws into a scene. What it draws can be clipped as a whole.
 pub struct Pen {
     pub scene: Scene,
     pub layer: usize,
-    shift: Vector,
-    alpha: f32,
-    /// How strong words are on top of that.
-    ink: f32,
     clip: Option<Rectangle>,
-    /// Whether what's drawn can be used: not while it leaves.
-    live: bool,
 }
 
 impl Pen {
     pub fn new(size: Size) -> Pen {
-        Pen { scene: Scene { size, ..Scene::default() }, layer: 0, shift: Vector::ZERO, alpha: 1.0, ink: 1.0, clip: None, live: true }
-    }
-
-    pub fn moved(&mut self, by: Vector, alpha: f32, ink: f32, live: bool, draw: impl FnOnce(&mut Pen)) {
-        if alpha <= 0.003 {
-            return;
-        }
-        let old = (self.shift, self.alpha, self.ink, self.live);
-        (self.shift, self.alpha, self.ink, self.live) = (old.0 + by, old.1 * alpha, old.2 * ink, old.3 && live);
-        draw(self);
-        (self.shift, self.alpha, self.ink, self.live) = old;
+        Pen { scene: Scene { size, ..Scene::default() }, layer: 0, clip: None }
     }
 
     pub fn clipped(&mut self, to: Rectangle, draw: impl FnOnce(&mut Pen)) {
         let old = self.clip;
-        let to = to + self.shift;
         let Some(new) = old.map_or(Some(to), |o| o.intersection(&to)) else { return };
         self.clip = Some(new);
         draw(self);
@@ -190,61 +173,40 @@ impl Pen {
     fn put(&mut self, op: Op) {
         self.scene.layers[self.layer].push((self.clip, op));
     }
-    fn faded(&self, c: Color) -> Color {
-        Color { a: c.a * self.alpha, ..c }
-    }
-    fn placed(&self, shape: impl IntoIterator<Item = Point>) -> Vec<Point> {
-        shape.into_iter().map(|p| p + self.shift).collect()
-    }
 
     pub fn fill(&mut self, shape: Vec<Point>, color: Color) {
-        let (shape, color) = (self.placed(shape), self.faded(color));
         if color.a > 0.003 {
             self.put(Op::Fill(shape, color));
         }
     }
     pub fn slope(&mut self, shape: Vec<Point>, from: Point, to: Point, stops: &[(f32, Color)]) {
-        let stops = stops.iter().map(|&(t, c)| (t, self.faded(c))).collect();
-        let op = Op::Slope(self.placed(shape), from + self.shift, to + self.shift, stops);
-        self.put(op);
+        self.put(Op::Slope(shape, from, to, stops.to_vec()));
     }
     pub fn line(&mut self, points: Vec<Point>, width: f32, color: Color) {
-        let op = Op::Line(self.placed(points), width, self.faded(color), false);
-        self.put(op);
+        self.put(Op::Line(points, width, color, false));
     }
     pub fn ring(&mut self, points: Vec<Point>, width: f32, color: Color) {
-        let op = Op::Line(self.placed(points), width, self.faded(color), true);
-        self.put(op);
+        self.put(Op::Line(points, width, color, true));
     }
     pub fn dot(&mut self, at: Point, r: f32, color: Color) {
-        let op = Op::Dot(at + self.shift, r, self.faded(color));
-        self.put(op);
+        self.put(Op::Dot(at, r, color));
     }
     pub fn image(&mut self, piece: &Piece, at: Rectangle, alpha: f32) {
-        let a = alpha * self.alpha;
-        if a > 0.003 {
-            let op = Op::Image(piece.handle.clone(), at + self.shift, a);
-            self.put(op);
+        if alpha > 0.003 {
+            self.put(Op::Image(piece.handle.clone(), at, alpha));
         }
     }
     #[allow(clippy::too_many_arguments)]
     pub fn words(&mut self, s: impl Into<String>, x: f32, y: f32, size: f32, font: Font, color: Color, side: Side) {
-        let color = self.faded(Color { a: color.a * self.ink, ..color });
         if color.a > 0.003 {
-            let at = Point::new(x, y) + self.shift;
-            self.put(Op::Words(Words { s: s.into(), at, size, font, color, side }));
+            self.put(Op::Words(Words { s: s.into(), at: Point::new(x, y), size, font, color, side }));
         }
     }
     pub fn hit(&mut self, id: Id, shape: Vec<Point>, cursor: mouse::Interaction) {
-        if self.live {
-            let shape = self.placed(shape);
-            self.scene.hits.push(Hit { id, shape, clip: self.clip, cursor });
-        }
+        self.scene.hits.push(Hit { id, shape, clip: self.clip, cursor });
     }
     pub fn scroll(&mut self, id: Id, area: Rectangle, most: f32) {
-        if self.live {
-            self.scene.scrolls.push(Scroll { id, area: area + self.shift, most });
-        }
+        self.scene.scrolls.push(Scroll { id, area, most });
     }
 }
 

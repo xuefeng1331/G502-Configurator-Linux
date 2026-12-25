@@ -2,13 +2,12 @@ use super::*;
 use crate::settings::releases;
 
 fn app(size: Size) -> App {
-    with(Settings { moves: Moves::Less, ..Settings::default() }, size)
+    with(Settings::default(), size)
 }
 /// The app with the sample on its mouse. What it orders goes nowhere.
 fn with(set: Settings, size: Size) -> App {
     let mut a = App::new(set, size, true);
     found(&mut a, crate::mouse::fake::memory(), 0);
-    a.wait();
     a.wait();
     a
 }
@@ -24,10 +23,16 @@ impl App {
         let spots = (1..20).flat_map(|x| (1..20).map(move |y| Point::new(b.x + b.width * x as f32 / 20.0, b.y + b.height * y as f32 / 20.0)));
         spots.filter(|&p| self.at(p) == Some(id)).min_by(|p, q| p.distance(b.center()).total_cmp(&q.distance(b.center()))).unwrap_or(b.center())
     }
-    /// Lets everything that moves arrive.
+    /// Draws what was changed by hand, and watches the loading screen to its end.
     fn wait(&mut self) {
-        for _ in 0..2 {
-            let _ = self.update(Message::Frame(self.motion.now.get() + Duration::from_secs(1)));
+        let mut now = Instant::now();
+        // It has no end while nothing is read.
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            let _ = self.update(Message::Frame(now));
+            if !self.plays() {
+                return;
+            }
         }
     }
     fn at(&self, p: Point) -> Option<Id> {
@@ -77,33 +82,47 @@ impl App {
 
 #[test]
 fn the_loading_screen_shows_what_is_really_read() {
-    for moves in [Moves::Full, Moves::Less] {
-        let mut a = App::new(Settings { moves, ..Settings::default() }, USUAL, true);
-        let t0 = a.motion.now.get();
-        let at = |a: &mut App, ms: u64| drop(a.update(Message::Frame(t0 + Duration::from_millis(ms))));
-        at(&mut a, 0);
-        at(&mut a, 3000);
-        assert!(a.words().contains(&"Finding your mouse"), "time alone gets it nowhere");
-        let _ = a.update(Message::News(News::Read(5)));
-        at(&mut a, 3400);
-        assert!(a.words().contains(&"Reading profile 4") && !a.ready() && a.scene.hit(&Id::Menu(Menu::Dpi)).is_none());
-        // Pulled and plugged in again, it starts over.
-        let _ = a.update(Message::News(News::Gone));
-        at(&mut a, 4000);
-        assert!(a.words().contains(&"Plug in your G502 HERO"));
-        let _ = a.update(Message::News(News::Read(1)));
-        at(&mut a, 5000);
-        found(&mut a, crate::mouse::fake::memory(), 0);
-        at(&mut a, 5500);
-        assert_eq!(a.ready(), moves == Moves::Less, "it can be seen, unless things should hold still");
-        at(&mut a, 6001);
-        at(&mut a, 6500);
-        assert!(a.ready() && a.scene.hit(&Id::Menu(Menu::Dpi)).is_some());
-        assert!(!a.words().iter().any(|w| w.starts_with("Reading")));
-        // Read again later, it doesn't come back.
-        let _ = a.update(Message::News(News::Read(3)));
-        assert!(a.ready());
-    }
+    let mut a = App::new(Settings::default(), USUAL, true);
+    let mut now = Instant::now();
+    let mut go = |a: &mut App, ms: u64| {
+        for _ in 0..ms / 10 {
+            now += Duration::from_millis(10);
+            let _ = a.update(Message::Frame(now));
+        }
+    };
+    go(&mut a, 3000);
+    assert!(a.words().contains(&"Finding your mouse"), "time alone gets it nowhere");
+    let _ = a.update(Message::News(News::Read(5)));
+    go(&mut a, 3000);
+    assert!(a.words().contains(&"Reading profile 4") && !a.ready() && a.scene.hits.is_empty());
+    // Pulled and plugged in again, it starts over.
+    let _ = a.update(Message::News(News::Gone));
+    go(&mut a, 100);
+    assert!(a.words().contains(&"Plug in your G502 HERO") && !a.plays());
+    let _ = a.update(Message::News(News::Read(1)));
+    found(&mut a, crate::mouse::fake::memory(), 0);
+    go(&mut a, 1000);
+    assert!(a.plays() && !a.ready(), "read in no time, it can still be seen");
+    go(&mut a, 1700);
+    assert!(a.ready() && a.scene.hit(&Id::Menu(Menu::Dpi)).is_some());
+    assert!(!a.words().iter().any(|w| w.starts_with("Reading") || *w == "Ready"));
+    go(&mut a, 300);
+    assert!(!a.plays() && a.pic.film.get().is_none());
+    // Read again later, it doesn't come back.
+    let _ = a.update(Message::News(News::Read(3)));
+    assert!(a.ready() && !a.plays());
+}
+
+#[test]
+fn a_click_ends_the_loading_screen_but_not_the_reading() {
+    let mut a = App::new(Settings::default(), USUAL, true);
+    let _ = a.update(Message::News(News::Read(5)));
+    // Where the settings button will be.
+    let _ = a.update(Message::Press(None, Point::new(1170.0, 36.0)));
+    let _ = a.update(Message::Release(None));
+    assert!(a.words().contains(&"Reading profile 4") && !a.ready() && a.page.is_none());
+    found(&mut a, crate::mouse::fake::memory(), 0);
+    assert!(a.ready() && !a.plays());
 }
 
 #[test]
@@ -289,7 +308,7 @@ fn settings_change_the_bar_and_come_back() {
 
 #[test]
 fn a_new_version_marks_the_settings_until_whats_new_was_open() {
-    let mut a = with(Settings { seen: "0.0.1".into(), moves: Moves::Less, ..Settings::default() }, USUAL);
+    let mut a = with(Settings { seen: "0.0.1".into(), ..Settings::default() }, USUAL);
     a.tap(Id::Gear);
     assert_eq!((a.page, a.set.seen.as_str()), (Some(NEWS_TAB), VERSION));
     assert_eq!(releases()[0].version, VERSION);
@@ -347,7 +366,7 @@ fn the_scale_settles_at_every_window_size() {
 #[test]
 fn a_small_window_keeps_its_menus_on_start() {
     let open = vec![Menu::Buttons, Menu::Lights, Menu::Dpi];
-    let mut a = with(Settings { moves: Moves::Less, open: open.clone(), ..Settings::default() }, USUAL);
+    let mut a = with(Settings { open: open.clone(), ..Settings::default() }, USUAL);
     for _ in 0..3 {
         screen(&mut a, 900.0, 560.0);
     }
@@ -411,7 +430,7 @@ fn any_key_or_shortcut_can_go_on_a_button_or_into_a_macro() {
 
 /// The app, and what it orders.
 fn wired() -> (App, std::sync::mpsc::Receiver<Order>, std::os::unix::net::UnixStream) {
-    let mut a = App::new(Settings { moves: Moves::Less, ..Settings::default() }, USUAL, true);
+    let mut a = App::new(Settings { ..Settings::default() }, USUAL, true);
     let (orders, heard, ear) = Orders::new().unwrap();
     let _ = a.update(Message::News(News::Ready(orders)));
     found(&mut a, crate::mouse::fake::memory(), 0);
@@ -590,32 +609,15 @@ fn a_click_on_the_background_lets_go_of_the_button() {
 }
 
 #[test]
-fn the_words_of_two_menus_never_mix() {
+fn menus_are_there_and_gone_at_once() {
     // Something only one of them says.
     let marks = [(Menu::Dpi, "Reports per second"), (Menu::Macros, "While held"), (Menu::Games, "Switch by game")];
-    for moves in [Moves::Full, Moves::Less] {
-        let mut a = with(Settings { moves, ..Settings::default() }, USUAL);
-        a.wait();
-        a.tap(Id::Menu(Menu::Dpi));
-        for (from, to) in [(0, 1), (1, 2), (2, 0)] {
-            let _ = a.click(Id::Menu(marks[to].0));
-            let start = a.motion.now.get();
-            let mut seen = Vec::new();
-            for ms in (0..=250).step_by(5) {
-                let _ = a.update(Message::Frame(start + Duration::from_millis(ms)));
-                let here = [from, to].map(|m| a.words().contains(&marks[m].1));
-                assert_ne!(here, [true, true], "{ms} ms after leaving {:?}", marks[from].0);
-                seen.push(here);
-            }
-            assert_eq!((seen[0], seen[50]), ([true, false], [false, true]));
-        }
-        a.tap(Id::Gear);
-        let _ = a.click(Id::Tab(1));
-        let start = a.motion.now.get();
-        for ms in (0..=250).step_by(5) {
-            let _ = a.update(Message::Frame(start + Duration::from_millis(ms)));
-            assert!(!(a.words().contains(&"Highlight") && a.words().contains(&"In the bar")), "{ms} ms after changing the tab");
-        }
+    let mut a = app(USUAL);
+    for (m, _) in marks {
+        let _ = a.click(Id::Menu(m));
+        let _ = a.update(Message::Hover(None));
+        assert_eq!(marks.map(|(_, w)| a.words().contains(&w)), marks.map(|(n, _)| n == m));
+        assert!(!a.plays(), "nothing asks for more pictures");
     }
 }
 
@@ -682,10 +684,10 @@ fn games_bring_their_profile_and_leaving_goes_back() {
 
 #[test]
 fn without_a_mouse_there_is_only_a_word_about_it() {
-    let mut a = App::new(Settings { moves: Moves::Less, open: vec![Menu::Buttons], ..Settings::default() }, USUAL, true);
+    let mut a = App::new(Settings { open: vec![Menu::Buttons], ..Settings::default() }, USUAL, true);
     a.wait();
     let ids = |a: &App| a.scene.hits.iter().map(|h| h.id).collect::<Vec<_>>();
-    assert_eq!(ids(&a), [Id::Gear]);
+    assert_eq!(ids(&a), []);
     let _ = a.update(Message::News(News::Locked));
     a.wait();
     assert_eq!(ids(&a), [Id::Gear, Id::CopyCommand]);

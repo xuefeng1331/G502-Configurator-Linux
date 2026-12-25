@@ -31,19 +31,11 @@ impl Menu {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Moves {
-    System,
-    Full,
-    Less,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub accent: usize,
     pub ground: usize,
-    pub moves: Moves,
     /// Percent.
     pub size: u16,
     /// Which menus the bar offers.
@@ -61,7 +53,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { accent: 0, ground: 0, moves: Moves::System, size: 100, bar: [true; 5], reopen: true, open: Vec::new(), all_labels: false, background: false, login: false, seen: VERSION.into() }
+        Settings { accent: 0, ground: 0, size: 100, bar: [true; 5], reopen: true, open: Vec::new(), all_labels: false, background: false, login: false, seen: VERSION.into() }
     }
 }
 

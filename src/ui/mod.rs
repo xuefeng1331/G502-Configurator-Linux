@@ -1,7 +1,7 @@
 //! The window: what it remembers and what each click, drag and key does. `scene` draws it.
 
 mod draw;
-mod motion;
+mod intro;
 mod scene;
 #[cfg(test)]
 mod tests;
@@ -20,11 +20,11 @@ use crate::codes::{self, Code};
 use crate::memory::{LightBytes, Memory, light_bytes};
 use crate::model::{Act, DOUBLE, Doc, Fx, Game, Light, MAX_PROFILES, Macro, OFF, Play, RATES, Step, TAP, dpi_from, hsv_of, rgb_of};
 use crate::picture::Picture;
-use crate::settings::{Menu, Moves, SIZES, Settings, State, VERSION};
+use crate::settings::{Menu, SIZES, Settings, State, VERSION};
 use crate::worker::{self, News, Order, Orders, WHOLE};
 use crate::{apps, follow, setup, watch};
 use draw::{BODY, Hands, LAYERS, Scene, Sheet};
-use motion::Motion;
+use intro::Intro;
 
 const fn hex(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
@@ -97,7 +97,6 @@ pub enum Id {
     Accent(usize),
     Ground(usize),
     Size(usize),
-    Moves(usize),
     Bar(Menu),
     Reopen,
     /// The background part: whether it runs, and whether it starts at login.
@@ -239,10 +238,8 @@ pub struct App {
     /// No real mouse, and nothing kept.
     demo: bool,
     pub link: Link,
-    /// How much of the mouse is read, when that was first shown, and whether the loading screen is over.
+    /// How much of the mouse is read.
     load: usize,
-    opened: Option<Instant>,
-    entered: bool,
     orders: Option<Orders>,
     /// What's on the mouse. None until it was read once.
     mem: Option<Arc<Memory>>,
@@ -271,9 +268,8 @@ pub struct App {
     window: Size,
     scale: f32,
     pub size: Size,
-    pub motion: Motion,
+    pub intro: Intro,
     pub pic: Picture,
-    pub born: Instant,
     scene: Rc<Scene>,
 }
 
@@ -352,8 +348,6 @@ impl App {
             demo,
             link: Link::Looking,
             load: 0,
-            opened: None,
-            entered: false,
             orders: None,
             mem: None,
             firmware: String::new(),
@@ -373,31 +367,13 @@ impl App {
             window: size,
             scale: 1.0,
             size,
-            motion: Motion::new(),
+            intro: Intro::default(),
             pic: Picture::new(),
-            born: Instant::now(),
             scene: Rc::default(),
         };
         app.rescale();
-        app.redraw(app.born);
+        app.scene = Rc::new(app.build());
         app
-    }
-
-    fn still(&self) -> bool {
-        match self.set.moves {
-            Moves::System => motion::system_still(),
-            Moves::Full => false,
-            Moves::Less => true,
-        }
-    }
-
-    fn redraw(&mut self, now: Instant) {
-        self.motion.now.set(now);
-        self.motion.moving.set(false);
-        self.motion.slow.set(false);
-        self.motion.still.set(self.still());
-        self.scene = Rc::new(self.build());
-        self.motion.jump.set(false);
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -417,10 +393,8 @@ impl App {
         if self.doc.by_game && !self.set.background {
             all.push(Subscription::run(worker::front).map(Message::News));
         }
-        if self.motion.moving.get() {
+        if self.plays() {
             all.push(window::frames().map(Message::Frame));
-        } else if self.motion.slow.get() {
-            all.push(iced::time::every(Duration::from_millis(33)).map(Message::Frame));
         }
         if self.toast.is_some() || self.dirty.is_some() {
             all.push(iced::time::every(Duration::from_millis(200)).map(|_| Message::Tick));
@@ -429,16 +403,13 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let mut now = Instant::now().max(self.motion.now.get());
+        let mut now = Instant::now();
         let before = self.set.clone();
         let mut task = Task::none();
         match message {
-            Message::Frame(t) => {
-                now = now.max(t);
-                if !matches!(self.link, Link::Gone | Link::Locked) {
-                    self.opened.get_or_insert(now);
-                }
-            }
+            Message::Frame(t) => now = t,
+            // Whoever is in a hurry sees no more than what's really read.
+            Message::Press(..) | Message::Key(..) if self.film() => self.intro.skip = true,
             Message::Tick => {
                 self.toast = self.toast.take().filter(|t| t.1.elapsed() < Duration::from_secs(4));
                 self.autosave(false);
@@ -462,7 +433,6 @@ impl App {
                 self.rescale();
                 self.size = if self.scale == was { size } else { self.window * (1.0 / self.scale) };
                 self.make_room();
-                self.motion.jump.set(true);
             }
             Message::Hover(id) => self.over = id,
             Message::Press(id, at) => self.pressed(id, at),
@@ -514,20 +484,38 @@ impl App {
             self.say(format!("Settings aren't saved: {e}"));
         }
         self.sync();
-        self.motion.now.set(now);
-        self.entered |= self.mem.is_some() && self.loaded() >= 1.0;
-        self.redraw(now);
+        self.play(now);
+        self.scene = Rc::new(self.build());
         task
     }
 
     pub fn ready(&self) -> bool {
-        self.entered
+        self.intro.ready()
     }
 
-    /// How much of the loading screen has passed, 0 to 1. It shows what's really read, but takes a second at least, or nobody could see it.
-    pub fn loaded(&self) -> f32 {
-        let read = self.load as f32 / WHOLE as f32;
-        if self.still() { read } else { read.min(self.opened.map_or(0.0, |o| self.motion.now.get().saturating_duration_since(o).as_secs_f32())) }
+    fn stuck(&self) -> bool {
+        matches!(self.link, Link::Gone | Link::Locked)
+    }
+
+    /// The loading screen hides everything else.
+    fn film(&self) -> bool {
+        !self.ready() && !self.stuck() && !intro::still()
+    }
+
+    /// The loading screen is still there, if only on its way out.
+    fn plays(&self) -> bool {
+        self.film() || (self.ready() && !self.intro.done())
+    }
+
+    fn play(&mut self, now: Instant) {
+        if !self.ready() && self.stuck() {
+            self.intro = Intro::default();
+        } else if !self.intro.done() {
+            self.intro.step(now, self.load as f32 / WHOLE as f32, self.mem.is_some());
+            if self.intro.done() {
+                self.pic.film = Default::default();
+            }
+        }
     }
 
     /// A word on how the mouse is doing, and whether it's bad news.
@@ -536,7 +524,7 @@ impl App {
             Link::Looking => ("Reading", false),
             Link::Gone => ("Unplugged", true),
             Link::Locked => ("No access", true),
-            Link::On if !self.entered => ("Reading", false),
+            Link::On if !self.ready() => ("Reading", false),
             Link::On if self.trouble.is_some() => ("Not saved", true),
             Link::On if self.saving || self.dirty.is_some() => ("Saving", false),
             Link::On => ("Saved", false),
@@ -557,15 +545,15 @@ impl App {
     fn news(&mut self, n: News) -> Task<Message> {
         match n {
             News::Ready(orders) => self.orders = Some(orders),
-            News::Locked => (self.link, self.load, self.opened) = (Link::Locked, 0, None),
+            News::Locked => (self.link, self.load) = (Link::Locked, 0),
             News::Read(n) => {
                 self.load = n;
-                if !self.entered {
+                if !self.ready() {
                     self.link = Link::Looking;
                 }
             }
             News::Gone => {
-                (self.link, self.load, self.opened) = (Link::Gone, 0, None);
+                (self.link, self.load) = (Link::Gone, 0);
                 if std::mem::take(&mut self.saving) {
                     (self.broken, self.dirty) = (true, Some(Instant::now()));
                 }
@@ -721,7 +709,6 @@ impl App {
     }
 
     fn say(&mut self, what: impl Into<String>) {
-        self.motion.forget("toast");
         self.toast = Some((what.into(), Instant::now()));
     }
 
@@ -939,11 +926,9 @@ impl App {
             }
             _ => {}
         }
-        self.motion.forget("popup");
     }
 
     fn show_popup(&mut self, p: Popup) -> Task<Message> {
-        self.motion.forget("popup");
         let named = p.named();
         self.name = match p {
             Popup::Profile => self.doc.profiles[self.cur].name.clone(),
@@ -1191,7 +1176,6 @@ impl App {
             Id::Accent(a) => self.set.accent = a,
             Id::Ground(g) => self.set.ground = g,
             Id::Size(s) => self.set.size = SIZES[s],
-            Id::Moves(m) => self.set.moves = [Moves::System, Moves::Full, Moves::Less][m],
             Id::Bar(m) => {
                 self.set.bar[m as usize] = !self.set.bar[m as usize];
                 self.set.open.retain(|&o| o != m);
@@ -1211,7 +1195,7 @@ impl App {
                 self.order(Order::Restore);
             }
             Id::Original => self.sure = true,
-            Id::Retry => self.dirty = Some(self.born),
+            Id::Retry => self.dirty = Instant::now().checked_sub(Duration::from_secs(1)),
             Id::CopyCommand => {
                 self.say("Copied");
                 return iced::clipboard::write(App::command());
@@ -1415,7 +1399,6 @@ impl App {
             Some(Named::Escape) => {
                 if self.typing.take().is_some() || self.popup.take().is_some() || self.drag.take().is_some() {
                     self.press = None;
-                    self.motion.forget("popup");
                 } else if self.page.is_some() {
                     self.page = None;
                 } else if !self.search.is_empty() {
@@ -1487,6 +1470,8 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let sheet = |layer| canvas(Sheet { scene: self.scene.clone(), layer }).width(Fill).height(Fill).into();
         let mut all: Vec<Element<'_, Message>> = (0..LAYERS).map(sheet).collect();
+        // Over everything but its own words, which are on the last layer.
+        all.insert(LAYERS - 1, if self.plays() { iced::widget::shader(self.shot()).width(Fill).height(Fill).into() } else { space().into() });
         all.push(canvas(Hands { scene: self.scene.clone(), dragging: self.drag.is_some() }).width(Fill).height(Fill).into());
         // Real text fields, so the input method, selecting and pasting work in them.
         let field = |at: Option<Rectangle>, id: &'static str, hint: &'static str, value: &str, change: fn(String) -> Message, tight: bool| -> Element<'_, Message> {

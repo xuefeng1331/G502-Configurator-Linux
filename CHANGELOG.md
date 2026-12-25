@@ -4,7 +4,7 @@
 
 ### Added
 - One window around a picture of the mouse. Click a button on it to change what it does, or a light to change its colour.
-- A loading screen that shows what is being read from your mouse.
+- A loading screen: your mouse hangs in the dark as lines of light, and its parts lock in as its memory is really read. Then its own lights come on. Click to skip it.
 - Five menus that open only when you want them: Buttons, DPI, Lights, Macros and Games.
 - Drag an action onto a button, or onto its label.
 - Drag a DPI level, or click it and type the number.
@@ -22,4 +22,4 @@
 - Click the background to let go of the chosen button.
 - Undo and Redo for every change.
 - Bring back a profile's factory settings, or the whole backup, in Settings.
-- Settings for colours, size, motion and which menus the bar shows, in a small popup under its button. Click beside it to close it.
+- Settings for colours, size and which menus the bar shows, in a small popup under its button. Click beside it to close it.

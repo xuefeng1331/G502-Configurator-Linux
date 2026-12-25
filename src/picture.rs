@@ -1,11 +1,13 @@
 //! The mouse's picture: which button is at a point, each button lit up, and its two lights in any colour.
 //! Everything is in the picture's own pixels.
 
-use std::cell::RefCell;
-use std::sync::LazyLock;
+use std::cell::{OnceCell, RefCell};
+use std::sync::{Arc, LazyLock};
 
 use iced::widget::image::Handle;
 use iced::{Point, Rectangle};
+
+use crate::model::rgb_of;
 
 pub const SIZE: (usize, usize) = (1180, 660);
 /// Around the logo and the DPI lights, with room for their glow.
@@ -49,11 +51,14 @@ fn piece(x: f32, y: f32, w: usize, h: usize, scale: f32, rgba: Vec<u8>) -> Piece
     Piece { handle: Handle::from_rgba(w as u32, h as u32, rgba), at: Rectangle { x, y, width: w as f32 * scale, height: h as f32 * scale } }
 }
 
+/// A light's colour, or none for all of them.
+type Paint = Option<[u8; 3]>;
+
 struct Lamp {
     mask: Vec<u8>,
     glow: Vec<u8>,
     /// The colour it was last drawn in: the light, then its glow.
-    last: RefCell<Option<([u8; 3], Piece, Piece)>>,
+    last: RefCell<Option<(Paint, Piece, Piece)>>,
 }
 
 pub struct Picture {
@@ -64,7 +69,22 @@ pub struct Picture {
     chosen: RefCell<([u8; 3], Vec<Piece>)>,
     body: Vec<u8>,
     lamps: [Lamp; 2],
+    /// Only made for the loading screen, and let go after it.
+    pub film: OnceCell<Arc<Film>>,
 }
+
+/// The picture taken apart for the loading screen. Four bytes a pixel each.
+#[derive(Debug)]
+pub struct Film {
+    /// The mouse, its colours already multiplied by how solid it is.
+    pub body: Vec<u8>,
+    /// Which button is there, from 1; how much of an edge; the logo; the DPI lights.
+    pub map: Vec<u8>,
+    /// A quarter of the size, with room around: the glow of the logo and of the DPI lights, and the mouse's shadow.
+    pub soft: Vec<u8>,
+}
+pub const SOFT: (usize, usize) = (SIZE.0 / 4 + 2 * AIR, SIZE.1 / 4 + 2 * AIR);
+pub const AIR: usize = 50;
 
 fn decode(png: &[u8]) -> Vec<u8> {
     let img = image::load_from_memory(png).expect("the picture is built in").into_rgba8();
@@ -171,7 +191,57 @@ impl Picture {
             Lamp { mask, glow: blur(big, gw, gh, 9).iter().map(|v| (v * 1.1).min(255.0) as u8).collect(), last: RefCell::new(None) }
         });
         let mouse = piece(0.0, 0.0, SIZE.0, SIZE.1, 1.0, body.clone());
-        Picture { mouse, shadow, hover, chosen: RefCell::new(([0; 3], Vec::new())), body, lamps }
+        Picture { mouse, shadow, hover, chosen: RefCell::new(([0; 3], Vec::new())), body, lamps, film: OnceCell::new() }
+    }
+
+    pub fn film(&self) -> Arc<Film> {
+        self.film.get_or_init(|| Arc::new(self.develop())).clone()
+    }
+
+    fn develop(&self) -> Film {
+        let (w, h) = SIZE;
+        let pixels = self.body.as_chunks::<4>().0;
+        let body = pixels.iter().flat_map(|&[r, g, b, a]| [r, g, b].map(|v| (u16::from(v) * u16::from(a) / 255) as u8).into_iter().chain([a])).collect();
+
+        let mut map = vec![[0; 4]; w * h];
+        // Big shapes first, as when they're clicked. The wheel's two sides belong to it.
+        for b in [0, 1, 3, 4, 5, 6, 7, 8, 2] {
+            let at @ (x0, y0, bw, _) = around(shape(b));
+            for (i, c) in cover(shape(b), at).into_iter().enumerate() {
+                if c > 0.5 {
+                    map[(y0 + i / bw) * w + x0 + i % bw][0] = b + 1;
+                }
+            }
+        }
+        // Where the brightness jumps there's an edge. The picture's grain is smoothed away first.
+        let grey = pixels.iter().map(|&[r, g, b, a]| (f32::from(r) * 0.3 + f32::from(g) * 0.59 + f32::from(b) * 0.11 + 34.0) * f32::from(a) / 255.0).collect();
+        let grey = blur(grey, w, h, 1);
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let i = y * w + x;
+                let (dx, dy) = (grey[i + 1] - grey[i - 1], grey[i + w] - grey[i - w]);
+                map[i][1] = (dx.hypot(dy) * 9.0 - 14.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+        let (sw, sh) = SOFT;
+        let mut soft = [(); 3].map(|()| vec![0.0; sw * sh]);
+        for (z, l) in self.lamps.iter().enumerate() {
+            let (x, y, lw, _) = LAMPS[z];
+            for (i, &a) in l.mask.iter().enumerate() {
+                let (px, py) = (x + i % lw, y + i / lw);
+                map[py * w + px][2 + z] = a;
+                soft[z][(py / 4 + AIR) * sw + px / 4 + AIR] += f32::from(a) / 16.0;
+            }
+        }
+        for y in 0..h / 4 {
+            for x in 0..w / 4 {
+                soft[2][(y + AIR) * sw + x + AIR] = f32::from(pixels[y * 4 * w + x * 4][3]);
+            }
+        }
+        let [logo, dpi, dark] = soft;
+        let (logo, dpi, dark) = (blur(logo, sw, sh, 7), blur(dpi, sw, sh, 7), blur(dark, sw, sh, 9));
+        let soft = (0..sw * sh).flat_map(|i| [logo[i] * 3.0, dpi[i] * 3.0, dark[i], 255.0].map(|v| v.min(255.0) as u8)).collect();
+        Film { body, map: map.into_flattened(), soft }
     }
 
     pub fn hover(&self, button: u8) -> Piece {
@@ -190,8 +260,8 @@ impl Picture {
         kept.1[button as usize].clone()
     }
 
-    /// The light itself, and the glow under it.
-    pub fn lamp(&self, zone: usize, rgb: [u8; 3]) -> (Piece, Piece) {
+    /// The light itself, and the glow under it. Without a colour it's all of them, side by side.
+    pub fn lamp(&self, zone: usize, rgb: Paint) -> (Piece, Piece) {
         let l = &self.lamps[zone];
         let mut last = l.last.borrow_mut();
         if let Some((c, light, glow)) = &*last
@@ -200,9 +270,12 @@ impl Picture {
             return (light.clone(), glow.clone());
         }
         let (x, y, w, h) = LAMPS[zone];
-        let tint = |m: &[u8]| m.iter().flat_map(|&a| [rgb[0], rgb[1], rgb[2], a]).collect();
-        let light = piece(x as f32, y as f32, w, h, 1.0, tint(&l.mask));
-        let glow = piece(x as f32 - HALO as f32, y as f32 - HALO as f32, w + 2 * HALO, h + 2 * HALO, 1.0, tint(&l.glow));
+        let tint = |m: &[u8], wide: usize| {
+            let row: Vec<[u8; 3]> = (0..wide).map(|x| rgb.unwrap_or_else(|| rgb_of([x as f32 / wide as f32, 0.85, 1.0]))).collect();
+            m.iter().enumerate().flat_map(|(i, &a)| { let c = row[i % wide]; [c[0], c[1], c[2], a] }).collect()
+        };
+        let light = piece(x as f32, y as f32, w, h, 1.0, tint(&l.mask, w));
+        let glow = piece(x as f32 - HALO as f32, y as f32 - HALO as f32, w + 2 * HALO, h + 2 * HALO, 1.0, tint(&l.glow, w + 2 * HALO));
         *last = Some((rgb, light.clone(), glow.clone()));
         (light, glow)
     }
