@@ -21,7 +21,7 @@ use crate::memory::{LightBytes, Memory, light_bytes};
 use crate::model::{Act, DOUBLE, Doc, Fx, Game, Light, MAX_PROFILES, Macro, OFF, Play, RATES, Step, TAP, dpi_from, hsv_of, rgb_of};
 use crate::picture::Picture;
 use crate::settings::{Menu, Moves, SIZES, Settings, State, VERSION};
-use crate::worker::{self, News, Order, Orders};
+use crate::worker::{self, News, Order, Orders, WHOLE};
 use draw::{BODY, Hands, LAYERS, Scene, Sheet};
 use motion::Motion;
 
@@ -216,6 +216,10 @@ pub struct App {
     /// No real mouse, and nothing kept.
     demo: bool,
     pub link: Link,
+    /// How much of the mouse is read, when that was first shown, and whether the loading screen is over.
+    load: usize,
+    opened: Option<Instant>,
+    entered: bool,
     orders: Option<Orders>,
     /// What's on the mouse. None until it was read once.
     mem: Option<Arc<Memory>>,
@@ -311,6 +315,9 @@ impl App {
             capture: None,
             demo,
             link: Link::Looking,
+            load: 0,
+            opened: None,
+            entered: false,
             orders: None,
             mem: None,
             firmware: String::new(),
@@ -389,7 +396,12 @@ impl App {
         let before = self.set.clone();
         let mut task = Task::none();
         match message {
-            Message::Frame(t) => now = now.max(t),
+            Message::Frame(t) => {
+                now = now.max(t);
+                if !matches!(self.link, Link::Gone | Link::Locked) {
+                    self.opened.get_or_insert(now);
+                }
+            }
             Message::Tick => {
                 self.toast = self.toast.take().filter(|t| t.1.elapsed() < Duration::from_secs(4));
                 self.autosave(false);
@@ -448,20 +460,29 @@ impl App {
             self.say(format!("Settings aren't saved: {e}"));
         }
         self.sync();
+        self.motion.now.set(now);
+        self.entered |= self.mem.is_some() && self.loaded() >= 1.0;
         self.redraw(now);
         task
     }
 
     pub fn ready(&self) -> bool {
-        self.mem.is_some()
+        self.entered
+    }
+
+    /// How much of the loading screen has passed, 0 to 1. It shows what's really read, but takes a second at least, or nobody could see it.
+    pub fn loaded(&self) -> f32 {
+        let read = self.load as f32 / WHOLE as f32;
+        if self.still() { read } else { read.min(self.opened.map_or(0.0, |o| self.motion.now.get().saturating_duration_since(o).as_secs_f32())) }
     }
 
     /// A word on how the mouse is doing, and whether it's bad news.
     pub fn status(&self) -> (&'static str, bool) {
         match self.link {
-            Link::Looking => ("Looking", false),
+            Link::Looking => ("Reading", false),
             Link::Gone => ("Unplugged", true),
             Link::Locked => ("No access", true),
+            Link::On if !self.entered => ("Reading", false),
             Link::On if self.trouble.is_some() => ("Not saved", true),
             Link::On if self.saving || self.dirty.is_some() => ("Saving", false),
             Link::On => ("Saved", false),
@@ -482,14 +503,21 @@ impl App {
     fn news(&mut self, n: News) -> Task<Message> {
         match n {
             News::Ready(orders) => self.orders = Some(orders),
-            News::Locked => self.link = Link::Locked,
+            News::Locked => (self.link, self.load, self.opened) = (Link::Locked, 0, None),
+            News::Read(n) => {
+                self.load = n;
+                if !self.entered {
+                    self.link = Link::Looking;
+                }
+            }
             News::Gone => {
-                self.link = Link::Gone;
+                (self.link, self.load, self.opened) = (Link::Gone, 0, None);
                 if std::mem::take(&mut self.saving) {
                     (self.broken, self.dirty) = (true, Some(Instant::now()));
                 }
             }
             News::Found { memory, slot, level, firmware, backup } => {
+                self.load = WHOLE;
                 // Changes made while it was unplugged stay, unless something else changed the mouse.
                 let keep = !std::mem::take(&mut self.reload) && (std::mem::take(&mut self.broken) || self.mem.as_ref() == Some(&memory));
                 if !keep {

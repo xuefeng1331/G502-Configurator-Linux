@@ -12,6 +12,7 @@ use crate::codes;
 use crate::model::{Act, BUTTONS, Fx, MAX_LEVELS, MAX_PROFILES, Play, RATES, Step, dpi_at, rgb_of};
 use crate::picture::{lamp_area, shape};
 use crate::settings::{Menu, Moves, SIZES, VERSION, releases};
+use crate::worker::WHOLE;
 
 /// How a label's line leaves it: straight down or up, or sideways to a lane.
 #[derive(Clone, Copy)]
@@ -35,6 +36,8 @@ const LABELS: [([f32; 2], [f32; 2], Way); 11] = [
     ([35.0, 104.0], [361.0, 235.0], Way::Right(184.0)),
     ([89.0, 8.0], [480.0, 288.0], Way::Right(238.0)),
 ];
+/// What the loading screen names: each part of the mouse and where it ends.
+const PARTS: [(&str, usize); 4] = [("Mouse", 1), ("Profiles", 7), ("Macros", 17), ("Factory settings", WHOLE)];
 const TAN: f32 = 0.554;
 const RED: Color = Color::from_rgb8(0xE2, 0x4B, 0x3C);
 
@@ -167,17 +170,16 @@ impl App {
         ui.pen.layer = 0;
         ui.ground();
         ui.header();
-        if self.ready() {
-            ui.bar();
-        }
+        ui.come("bar", self.ready(), Vector::ZERO, |u| u.bar());
         ui.mouse();
         ui.pen.layer = 3;
         for (m, from, draw) in [(Menu::Buttons, Vector::new(-32.0, 0.0), (|u| u.buttons()) as fn(&mut Ui)), (Menu::Lights, Vector::new(32.0, 0.0), |u| u.lights())] {
             ui.come(("menu", m), self.is_open(m), from, draw);
         }
         ui.come("strip", self.strip_open(), Vector::new(0.0, 32.0), |u| u.strip());
-        let p = ui.m.shown("gate", !self.ready());
-        ui.moved(Vector::ZERO, p, true, |u| u.gate());
+        let stuck = !self.ready() && matches!(self.link, Link::Gone | Link::Locked);
+        ui.come("gate", stuck, Vector::ZERO, |u| u.gate());
+        ui.come("loading", !self.ready() && !stuck, Vector::ZERO, |u| u.loading());
         ui.pen.layer = 4;
         ui.come("page", self.page.is_some(), Vector::new(0.0, -10.0), |u| u.settings());
         ui.pen.layer = 5;
@@ -440,7 +442,17 @@ impl Ui<'_> {
         let rise = if self.m.still.get() { 0.0 } else { 14.0 * (1.0 - p) };
         self.moved(Vector::new(0.0, rise), p, true, |ui| {
             ui.pen.image(&app.pic.shadow, place(app.pic.shadow.at), 1.0);
-            ui.pen.image(&app.pic.mouse, place(app.pic.mouse.at), 0.3 + 0.7 * here);
+            let (body, done) = (place(app.pic.mouse.at), app.loaded());
+            let sweeps = !app.ready() && !ui.m.still.get();
+            ui.pen.image(&app.pic.mouse, body, if app.ready() && !ui.m.still.get() { 1.0 } else { 0.3 + 0.7 * here });
+            if sweeps && done > 0.0 {
+                // As much of the mouse is lit as was read of it.
+                let edge = body.x + body.width * done;
+                ui.clipped(rect(body.x, body.y, body.width * done, body.height), |ui| ui.pen.image(&app.pic.mouse, body, 1.0));
+                let (glow, a) = (rect((edge - 70.0).max(body.x), body.y, (edge - body.x).min(70.0), body.height), ((1.0 - done) * 8.0).min(1.0));
+                ui.pen.slope(square(glow), Point::new(glow.x, 0.0), Point::new(edge, 0.0), &[(0.0, clear(ui.k.accent, 0.0)), (1.0, clear(ui.k.accent, 0.28 * a))]);
+                ui.pen.fill(square(rect(edge - 1.0, body.y, 2.0, body.height)), clear(ui.k.accent, a));
+            }
             let accent = bytes(app.accent());
             for b in 0..11 {
                 let drop = app.drag.is_some() && target(b);
@@ -974,6 +986,40 @@ impl Ui<'_> {
         }
     }
 
+    /// What's being read from the mouse right now. Its parts stand where the menus will.
+    fn loading(&mut self) {
+        let app = self.app;
+        let t = app.loaded() * WHOLE as f32;
+        if !self.m.still.get() && app.loaded() < 1.0 {
+            self.m.moving.set(true);
+        }
+        let words = match t as usize {
+            0 => "Finding your mouse".to_string(),
+            1 => "Reading the list of profiles".into(),
+            n @ 2..=6 => format!("Reading profile {}", n - 1),
+            n @ 7..=16 => format!("Reading macros, {} of 10", n - 6),
+            n @ 17..WHOLE => format!("Reading factory profile {}", n - 16),
+            _ => "Ready".into(),
+        };
+        let r = rect((app.size.width - 300.0) / 2.0, app.size.height - 118.0, 300.0, 44.0);
+        self.pen.fill(cut(r, 10.0), self.k.plate);
+        self.mid(words, r, 15.0, MEDIUM, self.k.ink);
+        let widths = PARTS.map(|p| width(p.0, 15.0, BOLD) + 68.0);
+        let mut x = (app.size.width - widths.iter().sum::<f32>() + 16.0 * (PARTS.len() - 1) as f32) / 2.0;
+        let mut from = 0;
+        for ((name, to), w) in PARTS.into_iter().zip(widths) {
+            let (r, done) = (rect(x, app.size.height - 54.0, w, 44.0), ((t - from as f32) / (to - from) as f32).clamp(0.0, 1.0));
+            let on = self.m.fade(("part of it", to), if done > 0.0 { 1.0 } else { 0.0 }, SOFT);
+            self.pen.fill(lean(r), mix(self.k.plate, self.k.plate2, on));
+            let (l, w) = (r.x + (r.height - 4.0) * TAN, r.width - (r.height - 4.0) * TAN);
+            if done > 0.0 {
+                self.pen.fill(lean(rect(l, r.y + r.height - 4.0, (w * done).max(3.0), 4.0)), self.k.accent);
+            }
+            self.mid(name, r, 15.0, BOLD, mix(self.k.muted, self.k.ink, on));
+            (x, from) = (x + r.width - 16.0, to);
+        }
+    }
+
     /// Before the mouse was ever read there's nothing to change.
     fn gate(&mut self) {
         let app = self.app;
@@ -981,8 +1027,7 @@ impl Ui<'_> {
         if app.link != Link::Locked {
             let r = rect(c.x - 190.0, c.y - 36.0, 380.0, 72.0);
             self.pen.fill(cut(r, 14.0), self.k.plate);
-            let words = if app.link == Link::Gone { "Plug in your G502 HERO" } else { "Looking for your G502 HERO" };
-            return self.mid(words, r, 19.0, BOLD, self.k.ink);
+            return self.mid("Plug in your G502 HERO", r, 19.0, BOLD, self.k.ink);
         }
         let command = App::command();
         // One long line, cut where it fits, as a terminal would.

@@ -10,7 +10,7 @@ use iced::futures::Stream;
 use iced::futures::channel::mpsc as news;
 
 use crate::memory::{LightBytes, Memory, SECTORS, SIZE, sealed};
-use crate::mouse::{Fail, Mouse, fake, wait};
+use crate::mouse::{Fail, Mouse, WINDOW, fake, wait};
 
 #[derive(Debug, Clone)]
 pub enum Order {
@@ -29,6 +29,8 @@ pub enum News {
     Ready(Orders),
     Locked,
     Gone,
+    /// It was found, and so much of it is read: 1 for finding it and 1 for each sector.
+    Read(usize),
     Found { memory: Arc<Memory>, slot: usize, level: usize, firmware: String, backup: bool },
     /// The mouse changed its profile by itself, and uses this DPI level there.
     Slot(usize, usize),
@@ -40,25 +42,43 @@ pub enum News {
     Front(String),
 }
 
+/// All of it: finding the mouse, its sixteen sectors, and the five the factory filled.
+pub const WHOLE: usize = 1 + SECTORS + 5;
+
 /// Where orders go. The other end wakes up for each.
 #[derive(Debug, Clone)]
-pub struct Orders {
-    line: mpsc::Sender<Order>,
+pub struct Line<T> {
+    line: mpsc::Sender<T>,
     bell: Arc<UnixStream>,
 }
+pub type Orders = Line<Order>;
 
-impl Orders {
-    pub fn new() -> std::io::Result<(Orders, mpsc::Receiver<Order>, UnixStream)> {
+impl<T> Line<T> {
+    pub fn new() -> std::io::Result<(Line<T>, mpsc::Receiver<T>, UnixStream)> {
         let (line, orders) = mpsc::channel();
         let (bell, ear) = UnixStream::pair()?;
         for s in [&bell, &ear] {
             s.set_nonblocking(true)?;
         }
-        Ok((Orders { line, bell: Arc::new(bell) }, orders, ear))
+        Ok((Line { line, bell: Arc::new(bell) }, orders, ear))
     }
-    pub fn send(&self, o: Order) {
-        let _ = self.line.send(o);
+    /// False once nobody listens any more.
+    pub fn send(&self, o: T) -> bool {
+        let heard = self.line.send(o).is_ok();
         let _ = (&*self.bell).write(&[1]);
+        heard
+    }
+}
+
+/// Quiets the bell. False once the other end is gone.
+pub fn heard(ear: &mut UnixStream) -> bool {
+    let mut b = [0; 64];
+    loop {
+        match ear.read(&mut b) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
     }
 }
 
@@ -124,27 +144,18 @@ impl<T: FnMut(News) -> bool> Worker<T> {
             told = Some(kind);
             wait([self.ear.as_raw_fd(), -1], 1000);
             // Orders for a mouse that isn't there are void: the window sends its changes again.
-            if !self.heard() {
+            if !heard(&mut self.ear) {
                 return;
             }
             while self.orders.try_recv().is_ok() {}
         }
     }
 
-    /// Quiets the bell. False once the window is gone.
-    fn heard(&mut self) -> bool {
-        let mut b = [0; 64];
-        loop {
-            match self.ear.read(&mut b) {
-                Ok(0) => return false,
-                Ok(_) => {}
-                Err(_) => return true,
-            }
-        }
-    }
-
     fn found(&mut self, m: &mut Mouse) -> Result<Memory, Fail> {
-        let now = m.memory()?;
+        (self.tell)(News::Read(1));
+        let now = m.memory(|n| {
+            (self.tell)(News::Read(n + 1));
+        })?;
         let news = News::Found { memory: Arc::new(now.clone()), slot: m.slot()?, level: m.level()?, firmware: m.firmware.clone(), backup: self.file.exists() };
         (self.tell)(news);
         Ok(now)
@@ -155,7 +166,7 @@ impl<T: FnMut(News) -> bool> Worker<T> {
         loop {
             let [_, bell] = wait([m.fd(), self.ear.as_raw_fd()], -1);
             m.listen()?;
-            if bell && !self.heard() {
+            if bell && !heard(&mut self.ear) {
                 return Ok(());
             }
             let mut chosen = None;
@@ -235,13 +246,13 @@ fn start(file: Option<PathBuf>, open: impl FnMut() -> Result<Mouse, Fail> + Send
 }
 
 pub fn real() -> impl Stream<Item = News> {
-    start(backup_file(), Mouse::open)
+    start(backup_file(), || Mouse::open(WINDOW))
 }
 
 /// The same with a make-believe mouse.
 pub fn demo() -> impl Stream<Item = News> {
     start(Some(std::env::temp_dir().join(format!("g502-demo-{}.bin", std::process::id()))), move || {
-        Mouse::over(fake::plug(fake::memory()).0)
+        Mouse::over(fake::plug(fake::memory()).0, WINDOW)
     })
 }
 
@@ -286,13 +297,19 @@ mod tests {
         let (io, fake) = fake::plug(original());
         let mut io = Some(io);
         let w = Worker { tell: move |n| tx.send(n).is_ok(), orders: line, ear, file: file.clone() };
-        std::thread::spawn(move || w.run(|| Mouse::over(io.take().ok_or(Fail::NotFound)?)));
+        std::thread::spawn(move || w.run(|| Mouse::over(io.take().ok_or(Fail::NotFound)?, WINDOW)));
         Desk { orders, news, fake, file }
     }
 
     impl Desk {
+        /// The next news that isn't about how far the reading is.
         fn next(&self) -> News {
-            self.news.recv_timeout(Duration::from_secs(3)).expect("no news")
+            loop {
+                let n = self.news.recv_timeout(Duration::from_secs(3)).expect("no news");
+                if !matches!(n, News::Read(_)) {
+                    return n;
+                }
+            }
         }
     }
 
@@ -300,6 +317,13 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.file.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn reading_tells_how_far_it_is() {
+        let d = desk("read");
+        let steps: Vec<usize> = std::iter::from_fn(|| if let News::Read(n) = d.news.recv_timeout(Duration::from_secs(3)).unwrap() { Some(n) } else { None }).collect();
+        assert_eq!(steps, (1..=WHOLE).collect::<Vec<_>>());
     }
 
     #[test]

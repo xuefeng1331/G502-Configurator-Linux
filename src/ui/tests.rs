@@ -8,6 +8,8 @@ fn app(size: Size) -> App {
 fn with(set: Settings, size: Size) -> App {
     let mut a = App::new(set, size, true);
     found(&mut a, crate::mouse::fake::memory(), 0);
+    a.wait();
+    a.wait();
     a
 }
 fn found(a: &mut App, m: Memory, slot: usize) {
@@ -70,6 +72,37 @@ impl App {
     }
     fn bound(&self, b: u8) -> String {
         self.doc.profiles[self.cur].binds[self.bank][b as usize].name()
+    }
+}
+
+#[test]
+fn the_loading_screen_shows_what_is_really_read() {
+    for moves in [Moves::Full, Moves::Less] {
+        let mut a = App::new(Settings { moves, ..Settings::default() }, USUAL, true);
+        let t0 = a.motion.now.get();
+        let at = |a: &mut App, ms: u64| drop(a.update(Message::Frame(t0 + Duration::from_millis(ms))));
+        at(&mut a, 0);
+        at(&mut a, 3000);
+        assert!(a.words().contains(&"Finding your mouse"), "time alone gets it nowhere");
+        let _ = a.update(Message::News(News::Read(5)));
+        at(&mut a, 3400);
+        assert!(a.words().contains(&"Reading profile 4") && !a.ready() && a.scene.hit(&Id::Menu(Menu::Dpi)).is_none());
+        // Pulled and plugged in again, it starts over.
+        let _ = a.update(Message::News(News::Gone));
+        at(&mut a, 4000);
+        assert!(a.words().contains(&"Plug in your G502 HERO"));
+        let _ = a.update(Message::News(News::Read(1)));
+        at(&mut a, 5000);
+        found(&mut a, crate::mouse::fake::memory(), 0);
+        at(&mut a, 5500);
+        assert_eq!(a.ready(), moves == Moves::Less, "it can be seen, unless things should hold still");
+        at(&mut a, 6001);
+        at(&mut a, 6500);
+        assert!(a.ready() && a.scene.hit(&Id::Menu(Menu::Dpi)).is_some());
+        assert!(!a.words().iter().any(|w| w.starts_with("Reading")));
+        // Read again later, it doesn't come back.
+        let _ = a.update(Message::News(News::Read(3)));
+        assert!(a.ready());
     }
 }
 

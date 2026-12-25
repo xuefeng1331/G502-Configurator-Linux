@@ -4,6 +4,7 @@
 
 ### Added
 - One window around a picture of the mouse. Click a button on it to change what it does, or a light to change its colour.
+- A loading screen that shows what is being read from your mouse.
 - Five menus that open only when you want them: Buttons, DPI, Lights, Macros and Games.
 - Drag an action onto a button, or onto its label.
 - Drag a DPI level, or click it and type the number.
