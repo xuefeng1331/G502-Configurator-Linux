@@ -9,7 +9,7 @@ use iced::advanced::text::Paragraph as _;
 use iced::font::{Family, Weight};
 use iced::widget::canvas::{self, Frame, LineCap, LineJoin, Path, Stroke, gradient};
 use iced::widget::image::Handle;
-use iced::{Color, Event, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, alignment, mouse, window};
+use iced::{Color, Event, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector, alignment, mouse, window};
 
 use super::{Id, Message};
 use crate::picture::{Piece, inside};
@@ -130,6 +130,10 @@ pub struct Scene {
     pub layers: [Vec<(Option<Rectangle>, Op)>; LAYERS],
     pub hits: Vec<Hit>,
     pub scrolls: Vec<Scroll>,
+    /// Where the mouse's picture is, and how big.
+    pub place: (Point, f32),
+    /// What each layer became, kept while only the mouse moves. None until a layer is drawn the second time.
+    drawn: [RefCell<Option<Vec<canvas::Cache>>>; LAYERS],
 }
 
 impl Scene {
@@ -150,16 +154,96 @@ pub fn bounds(shape: &[Point]) -> Rectangle {
     rect(a.x, a.y, b.x - a.x, b.y - a.y)
 }
 
-/// Draws into a scene. What it draws can be clipped as a whole.
+/// How far a point is along a direction.
+pub fn along(way: Vector, p: Point) -> f32 {
+    way.x * p.x + way.y * p.y
+}
+
+/// The part of a shape between two lines across a direction.
+pub fn slice(shape: &[Point], way: Vector, from: f32, to: f32) -> Vec<Point> {
+    let half = |shape: &[Point], over: &dyn Fn(Point) -> f32| {
+        let mut out = Vec::with_capacity(shape.len() + 2);
+        for (i, &a) in shape.iter().enumerate() {
+            let b = shape[(i + 1) % shape.len()];
+            let (x, y) = (over(a), over(b));
+            if x >= 0.0 {
+                out.push(a);
+            }
+            if (x >= 0.0) != (y >= 0.0) {
+                out.push(a + (b - a) * (x / (x - y)));
+            }
+        }
+        out
+    };
+    half(&half(shape, &|p| along(way, p) - from), &|p| to - along(way, p))
+}
+
+/// Something on its way in or out: only what lies between two lines is there.
+#[derive(Clone, Copy)]
+pub struct Veil {
+    pub way: Vector,
+    pub from: f32,
+    pub to: f32,
+    /// How strong its words are.
+    pub ink: f32,
+    /// Whether it can be used: not while it leaves.
+    pub live: bool,
+}
+/// Words don't get cut. They fade in over this much behind the edge.
+pub const INK: f32 = 36.0;
+
+impl Veil {
+    fn over(&self, op: Op) -> Option<Op> {
+        let there = |p: Point| (self.from..=self.to).contains(&along(self.way, p));
+        let left = |s: Vec<Point>| Some(if s.iter().all(|&p| there(p)) { s } else { slice(&s, self.way, self.from, self.to) }).filter(|s| s.len() > 2);
+        Some(match op {
+            Op::Fill(s, c) => Op::Fill(left(s)?, c),
+            Op::Slope(s, a, b, stops) => Op::Slope(left(s)?, a, b, stops),
+            Op::Line(s, w, c, close) if !s.iter().all(|&p| there(p)) => {
+                // The first stretch of it that's inside. A closed one is opened where it comes in.
+                let mut s = s;
+                if close {
+                    let start = (0..s.len()).find(|&i| !there(s[i]) && there(s[(i + 1) % s.len()]))?;
+                    s.rotate_left(start);
+                    s.push(s[0]);
+                }
+                let mut out = Vec::new();
+                for (&a, &b) in s.iter().zip(&s[1..]) {
+                    let (x, y) = (along(self.way, a), along(self.way, b));
+                    let cut = |v: f32| if x == y { a } else { a + (b - a) * ((v.clamp(self.from, self.to) - x) / (y - x)) };
+                    if there(a) || there(b) {
+                        if out.is_empty() {
+                            out.push(cut(x));
+                        }
+                        out.push(cut(y));
+                    } else if !out.is_empty() {
+                        break;
+                    }
+                }
+                (out.len() > 1).then_some(Op::Line(out, w, c, false))?
+            }
+            Op::Dot(p, ..) if !there(p) => return None,
+            Op::Words(mut w) => {
+                let at = along(self.way, w.at);
+                w.color.a *= self.ink * ((self.to - at) / INK).clamp(0.0, 1.0) * ((at - self.from) / INK + 1.0).clamp(0.0, 1.0);
+                (w.color.a > 0.003).then_some(Op::Words(w))?
+            }
+            op => op,
+        })
+    }
+}
+
+/// Draws into a scene. What it draws can be clipped and veiled as a whole.
 pub struct Pen {
     pub scene: Scene,
     pub layer: usize,
     clip: Option<Rectangle>,
+    veils: Vec<Veil>,
 }
 
 impl Pen {
     pub fn new(size: Size) -> Pen {
-        Pen { scene: Scene { size, ..Scene::default() }, layer: 0, clip: None }
+        Pen { scene: Scene { size, ..Scene::default() }, layer: 0, clip: None, veils: Vec::new() }
     }
 
     pub fn clipped(&mut self, to: Rectangle, draw: impl FnOnce(&mut Pen)) {
@@ -170,17 +254,30 @@ impl Pen {
         self.clip = old;
     }
 
+    pub fn veiled(&mut self, v: Veil, draw: impl FnOnce(&mut Pen)) {
+        self.veils.push(v);
+        draw(self);
+        self.veils.pop();
+    }
+
     fn put(&mut self, op: Op) {
-        self.scene.layers[self.layer].push((self.clip, op));
+        if let Some(op) = self.veils.iter().try_fold(op, |op, v| v.over(op)) {
+            self.scene.layers[self.layer].push((self.clip, op));
+        }
+    }
+    fn live(&self) -> bool {
+        self.veils.iter().all(|v| v.live)
     }
 
     pub fn fill(&mut self, shape: Vec<Point>, color: Color) {
-        if color.a > 0.003 {
+        if color.a > 0.003 && shape.len() > 2 {
             self.put(Op::Fill(shape, color));
         }
     }
     pub fn slope(&mut self, shape: Vec<Point>, from: Point, to: Point, stops: &[(f32, Color)]) {
-        self.put(Op::Slope(shape, from, to, stops.to_vec()));
+        if shape.len() > 2 {
+            self.put(Op::Slope(shape, from, to, stops.to_vec()));
+        }
     }
     pub fn line(&mut self, points: Vec<Point>, width: f32, color: Color) {
         self.put(Op::Line(points, width, color, false));
@@ -202,11 +299,16 @@ impl Pen {
             self.put(Op::Words(Words { s: s.into(), at: Point::new(x, y), size, font, color, side }));
         }
     }
+    /// What's on its way in can already be used where it will be.
     pub fn hit(&mut self, id: Id, shape: Vec<Point>, cursor: mouse::Interaction) {
-        self.scene.hits.push(Hit { id, shape, clip: self.clip, cursor });
+        if self.live() {
+            self.scene.hits.push(Hit { id, shape, clip: self.clip, cursor });
+        }
     }
     pub fn scroll(&mut self, id: Id, area: Rectangle, most: f32) {
-        self.scene.scrolls.push(Scroll { id, area, most });
+        if self.live() {
+            self.scene.scrolls.push(Scroll { id, area, most });
+        }
     }
 }
 
@@ -259,14 +361,23 @@ impl canvas::Program<Message> for Sheet {
 
     fn draw(&self, (): &(), renderer: &Renderer, _: &Theme, b: Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
         // Each clipped run is a piece of its own: inside one frame, clipped shapes would end up under the others.
-        self.scene.layers[self.layer]
-            .chunk_by(|a, b| a.0 == b.0)
-            .map(|run| {
-                let mut f = Frame::with_bounds(renderer, run[0].0.unwrap_or(Rectangle::with_size(b.size())));
-                run.iter().for_each(|o| paint(&mut f, &o.1));
-                f.into_geometry()
-            })
-            .collect()
+        let runs = self.scene.layers[self.layer].chunk_by(|a, b| a.0 == b.0);
+        let place = |run: &[(Option<Rectangle>, Op)]| run[0].0.unwrap_or(Rectangle::with_size(b.size()));
+        let draw = |run: &[(Option<Rectangle>, Op)], f: &mut Frame| run.iter().for_each(|o| paint(f, &o.1));
+        let mut drawn = self.scene.drawn[self.layer].borrow_mut();
+        // Keeping it costs more than drawing it once, so a scene that's replaced at every picture isn't kept.
+        let Some(kept) = &mut *drawn else {
+            *drawn = Some(Vec::new());
+            return runs
+                .map(|run| {
+                    let mut f = Frame::with_bounds(renderer, place(run));
+                    draw(run, &mut f);
+                    f.into_geometry()
+                })
+                .collect();
+        };
+        kept.resize_with(runs.clone().count(), canvas::Cache::new);
+        runs.zip(kept).map(|(run, c)| c.draw_with_bounds(renderer, place(run), |f| draw(run, f))).collect()
     }
 }
 

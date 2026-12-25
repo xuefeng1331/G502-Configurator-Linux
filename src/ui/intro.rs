@@ -4,11 +4,11 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-use iced::widget::shader::{self, Viewport};
-use iced::{Color, Point, Rectangle, Size, mouse, wgpu};
+use iced::{Color, Point, Size};
 
 use super::draw::bounds;
-use crate::picture::{AIR, Film, SIZE, SOFT, shape};
+use super::gpu::Shot;
+use crate::picture::{Film, SIZE, shape};
 
 /// In seconds: the light comes up the cable, everything is read, the lights come on, and the app appears.
 const LEAD: f32 = 0.45;
@@ -16,7 +16,7 @@ const READ: f32 = 1.35;
 const LIGHTS: f32 = 0.75;
 const CLEAR: f32 = 0.3;
 /// The parts in the order they lock in, and where each hangs before, in the picture's pixels.
-const PARTS: [(u8, [f32; 2]); 9] = [
+pub const PARTS: [(u8, [f32; 2]); 9] = [
     (3, [232.0, 40.0]),
     (4, [250.0, 138.0]),
     (5, [120.0, 196.0]),
@@ -59,13 +59,13 @@ impl Intro {
         let by = self.last.map_or(0.0, |l| now.saturating_duration_since(l).as_secs_f32().min(0.1));
         self.last = Some(now);
         self.time += by;
-        if self.skip || still() {
+        if self.skip {
             self.read = self.read.max(read);
         } else if self.time > LEAD {
             self.read = self.read.max(read.min(self.read + by / READ));
         }
         if self.read >= 1.0 && known {
-            self.after = if self.skip || still() { LIGHTS + CLEAR } else { self.after + by };
+            self.after = if self.skip { LIGHTS + CLEAR } else { self.after + by };
         }
     }
 
@@ -117,100 +117,6 @@ impl Intro {
             let r = bounds(shape(b));
             values[i + 1] = [r.x, r.y, r.x + r.width, r.y + r.height];
         }
-        Shot { film, values }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Shot {
-    film: Arc<Film>,
-    values: [[f32; 4]; VALUES],
-}
-
-impl<Message> shader::Program<Message> for Shot {
-    type State = ();
-    type Primitive = Shot;
-
-    fn draw(&self, (): &(), _: mouse::Cursor, _: Rectangle) -> Shot {
-        self.clone()
-    }
-}
-
-pub struct Projector {
-    pipeline: wgpu::RenderPipeline,
-    values: wgpu::Buffer,
-    /// The three pictures, while they're needed.
-    bound: Option<wgpu::BindGroup>,
-    used: bool,
-}
-
-impl shader::Primitive for Shot {
-    type Pipeline = Projector;
-
-    fn prepare(&self, p: &mut Projector, device: &wgpu::Device, queue: &wgpu::Queue, _: &Rectangle, _: &Viewport) {
-        let bytes: Vec<u8> = self.values.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
-        queue.write_buffer(&p.values, 0, &bytes);
-        p.used = true;
-        p.bound.get_or_insert_with(|| {
-            let picture = |(w, h): (usize, usize), data: &[u8]| {
-                let size = wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 };
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                queue.write_texture(texture.as_image_copy(), data, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size.width), rows_per_image: None }, size);
-                texture.create_view(&wgpu::TextureViewDescriptor::default())
-            };
-            let views = [picture(SIZE, &self.film.body), picture(SIZE, &self.film.map), picture(SOFT, &self.film.soft)];
-            let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-            let what = [p.values.as_entire_binding(), wgpu::BindingResource::Sampler(&sampler)].into_iter().chain(views.iter().map(wgpu::BindingResource::TextureView));
-            let entries: Vec<_> = what.zip(0..).map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource }).collect();
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &p.pipeline.get_bind_group_layout(0), entries: &entries })
-        });
-    }
-
-    fn draw(&self, p: &Projector, pass: &mut wgpu::RenderPass<'_>) -> bool {
-        pass.set_pipeline(&p.pipeline);
-        pass.set_bind_group(0, &p.bound, &[]);
-        pass.draw(0..3, 0..1);
-        true
-    }
-}
-
-impl shader::Pipeline for Projector {
-    fn new(device: &wgpu::Device, _: &wgpu::Queue, format: wgpu::TextureFormat) -> Projector {
-        let size = format!("const SIZE = vec2f({}.0, {}.0);\nconst AIR = {}.0;\nconst SOFT = vec2f({}.0, {}.0);\n", SIZE.0, SIZE.1, AIR * 4, SOFT.0 * 4, SOFT.1 * 4);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("loading screen"), source: wgpu::ShaderSource::Wgsl((size + include_str!("intro.wgsl")).into()) });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("loading screen"),
-            layout: None,
-            vertex: wgpu::VertexState { module: &module, entry_point: None, compilation_options: Default::default(), buffers: &[] },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: None,
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview: None,
-            cache: None,
-        });
-        let values = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (VALUES * 16) as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Projector { pipeline, values, bound: None, used: false }
-    }
-
-    /// Once the app is there, the pictures leave the graphics card.
-    fn trim(&mut self) {
-        if !std::mem::take(&mut self.used) {
-            self.bound = None;
-        }
+        Shot { film, show: 1, values: values.to_vec() }
     }
 }

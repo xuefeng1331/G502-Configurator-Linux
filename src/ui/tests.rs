@@ -26,11 +26,12 @@ impl App {
     /// Draws what was changed by hand, and watches the loading screen to its end.
     fn wait(&mut self) {
         let mut now = Instant::now();
+        now = now.max(self.motion.now.get());
         // It has no end while nothing is read.
         for _ in 0..80 {
             now += Duration::from_millis(50);
             let _ = self.update(Message::Frame(now));
-            if !self.plays() {
+            if !self.plays() && !self.motion.moving.get() {
                 return;
             }
         }
@@ -107,7 +108,7 @@ fn the_loading_screen_shows_what_is_really_read() {
     assert!(a.ready() && a.scene.hit(&Id::Menu(Menu::Dpi)).is_some());
     assert!(!a.words().iter().any(|w| w.starts_with("Reading") || *w == "Ready"));
     go(&mut a, 300);
-    assert!(!a.plays() && a.pic.film.get().is_none());
+    assert!(!a.plays());
     // Read again later, it doesn't come back.
     let _ = a.update(Message::News(News::Read(3)));
     assert!(a.ready() && !a.plays());
@@ -609,16 +610,74 @@ fn a_click_on_the_background_lets_go_of_the_button() {
 }
 
 #[test]
-fn menus_are_there_and_gone_at_once() {
-    // Something only one of them says.
-    let marks = [(Menu::Dpi, "Reports per second"), (Menu::Macros, "While held"), (Menu::Games, "Switch by game")];
+fn a_menu_can_be_used_while_it_opens_and_not_while_it_closes() {
     let mut a = app(USUAL);
-    for (m, _) in marks {
-        let _ = a.click(Id::Menu(m));
-        let _ = a.update(Message::Hover(None));
-        assert_eq!(marks.map(|(_, w)| a.words().contains(&w)), marks.map(|(n, _)| n == m));
-        assert!(!a.plays(), "nothing asks for more pictures");
+    let mut now = a.motion.now.get();
+    let mut go = |a: &mut App, ms: u64| {
+        now = now.max(a.motion.now.get()) + Duration::from_millis(ms);
+        let _ = a.update(Message::Frame(now));
+    };
+    let press = |a: &mut App, id: Id| {
+        let p = a.middle(id);
+        let _ = a.update(Message::Press(Some(id), p));
+        let _ = a.update(Message::Release(Some(id)));
+    };
+    press(&mut a, Id::Menu(Menu::Dpi));
+    go(&mut a, 16);
+    assert!(a.motion.moving.get() && a.scene.hit(&Id::Level(1)).is_some(), "it can be used at once");
+    assert!(!a.words().contains(&"25600"), "the far end isn't uncovered yet");
+    go(&mut a, 900);
+    assert!(!a.motion.moving.get() && a.words().contains(&"25600"));
+
+    // Another one takes its place. Only the new one answers, and the old words don't stay under the new ones.
+    press(&mut a, Id::Menu(Menu::Games));
+    go(&mut a, 16);
+    assert!(a.scene.hit(&Id::AddGame).is_some() && a.scene.hit(&Id::Level(1)).is_none());
+    go(&mut a, 150);
+    assert!(!a.words().contains(&"25600"));
+    go(&mut a, 900);
+
+    press(&mut a, Id::Menu(Menu::Games));
+    go(&mut a, 30);
+    assert!(a.motion.moving.get() && a.scene.hit(&Id::AddGame).is_none(), "on its way out it's only a picture");
+    go(&mut a, 900);
+    assert!(!a.words().contains(&"Add a game") && !a.motion.moving.get());
+}
+
+#[test]
+fn without_animations_everything_is_there_at_once() {
+    let mut a = with(Settings { animate: false, ..Settings::default() }, USUAL);
+    for (id, word) in [(Id::Menu(Menu::Dpi), "25600"), (Id::Menu(Menu::Games), "Add a game"), (Id::Gear, "Highlight"), (Id::Tab(4), "Version")] {
+        let p = a.middle(id);
+        let _ = a.update(Message::Press(Some(id), p));
+        let _ = a.update(Message::Release(Some(id)));
+        assert!(a.words().contains(&word) && !a.motion.moving.get(), "{id:?}");
     }
+    assert!(!a.words().contains(&"25600") && !a.words().contains(&"Highlight"));
+    // Nor is there a loading screen.
+    let mut a = App::new(Settings { animate: false, ..Settings::default() }, USUAL, true);
+    found(&mut a, crate::mouse::fake::memory(), 0);
+    assert!(a.ready() && !a.plays());
+}
+
+#[test]
+fn the_mouse_answers_to_what_happens() {
+    let mut a = app(USUAL);
+    a.tap(Id::Menu(Menu::Buttons));
+    let _ = a.update(Message::Hover(Some(Id::Button(10))));
+    let s = a.stage();
+    assert!(s.tilt == 1.0 && s.parts[2].light == 1.0 && s.parts[4].tint == 1.0 && !s.open);
+    a.tap(Id::Fold(0));
+    let from = a.scene.hits.iter().find(|h| matches!(h.id, Id::Act(0, _))).map(|h| h.id).unwrap();
+    let (p, q) = (a.middle(from), a.middle(Id::Button(5)));
+    let _ = a.update(Message::Press(Some(from), p));
+    let _ = a.update(Message::Drag(Some(Id::Button(5)), q));
+    assert!(a.stage().open && a.stage().parts[5].tint == 1.0);
+    let _ = a.update(Message::Release(Some(Id::Button(5))));
+    assert!(!a.stage().open && a.beat.bound.is_some_and(|b| b.0 == 5 && b.1 == q));
+    assert!(a.stage().saving, "the cable is busy until it's saved");
+    a.tap(Id::Profile(1));
+    assert!(a.beat.profile.is_some());
 }
 
 #[test]

@@ -69,18 +69,17 @@ pub struct Picture {
     chosen: RefCell<([u8; 3], Vec<Piece>)>,
     body: Vec<u8>,
     lamps: [Lamp; 2],
-    /// Only made for the loading screen, and let go after it.
-    pub film: OnceCell<Arc<Film>>,
+    film: OnceCell<Arc<Film>>,
 }
 
-/// The picture taken apart for the loading screen. Four bytes a pixel each.
+/// The picture taken apart for the shaders. Four bytes a pixel each.
 #[derive(Debug)]
 pub struct Film {
     /// The mouse, its colours already multiplied by how solid it is.
     pub body: Vec<u8>,
     /// Which button is there, from 1; how much of an edge; the logo; the DPI lights.
     pub map: Vec<u8>,
-    /// A quarter of the size, with room around: the glow of the logo and of the DPI lights, and the mouse's shadow.
+    /// A quarter of the size, with room around: the glow of the logo and of the DPI lights, and the mouse's shadow, far off and close by.
     pub soft: Vec<u8>,
 }
 pub const SOFT: (usize, usize) = (SIZE.0 / 4 + 2 * AIR, SIZE.1 / 4 + 2 * AIR);
@@ -239,8 +238,9 @@ impl Picture {
             }
         }
         let [logo, dpi, dark] = soft;
+        let close = blur(dark.clone(), sw, sh, 2);
         let (logo, dpi, dark) = (blur(logo, sw, sh, 7), blur(dpi, sw, sh, 7), blur(dark, sw, sh, 9));
-        let soft = (0..sw * sh).flat_map(|i| [logo[i] * 3.0, dpi[i] * 3.0, dark[i], 255.0].map(|v| v.min(255.0) as u8)).collect();
+        let soft = (0..sw * sh).flat_map(|i| [logo[i] * 3.0, dpi[i] * 3.0, dark[i], close[i]].map(|v| v.min(255.0) as u8)).collect();
         Film { body, map: map.into_flattened(), soft }
     }
 

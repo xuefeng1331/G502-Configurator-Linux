@@ -1,8 +1,11 @@
 //! The window: what it remembers and what each click, drag and key does. `scene` draws it.
 
 mod draw;
+mod gpu;
 mod intro;
+mod motion;
 mod scene;
+mod stage;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +28,8 @@ use crate::worker::{self, News, Order, Orders, WHOLE};
 use crate::{apps, follow, setup, watch};
 use draw::{BODY, Hands, LAYERS, Scene, Sheet};
 use intro::Intro;
+use motion::Motion;
+use stage::Beat;
 
 const fn hex(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
@@ -97,6 +102,7 @@ pub enum Id {
     Accent(usize),
     Ground(usize),
     Size(usize),
+    Animate,
     Bar(Menu),
     Reopen,
     /// The background part: whether it runs, and whether it starts at login.
@@ -269,6 +275,13 @@ pub struct App {
     scale: f32,
     pub size: Size,
     pub intro: Intro,
+    pub motion: Motion,
+    pub beat: Beat,
+    /// What the pointer last came to, and what was last pressed, where and when.
+    entered: Option<(Id, Instant)>,
+    tapped: Option<(Id, Point, Instant)>,
+    /// Where the pointer last did something.
+    hand: Point,
     pub pic: Picture,
     scene: Rc<Scene>,
 }
@@ -368,10 +381,16 @@ impl App {
             scale: 1.0,
             size,
             intro: Intro::default(),
+            motion: Motion::new(),
+            beat: Beat::default(),
+            entered: None,
+            tapped: None,
+            hand: Point::ORIGIN,
             pic: Picture::new(),
             scene: Rc::default(),
         };
         app.rescale();
+        app.motion.still.set(app.still());
         app.scene = Rc::new(app.build());
         app
     }
@@ -393,7 +412,7 @@ impl App {
         if self.doc.by_game && !self.set.background {
             all.push(Subscription::run(worker::front).map(Message::News));
         }
-        if self.plays() {
+        if self.plays() || self.motion.moving.get() {
             all.push(window::frames().map(Message::Frame));
         }
         if self.toast.is_some() || self.dirty.is_some() {
@@ -403,11 +422,13 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let mut now = Instant::now();
-        let before = self.set.clone();
+        let mut now = Instant::now().max(self.motion.now.get());
+        self.motion.now.set(now);
+        let (before, over, cur, level) = (self.set.clone(), self.over, self.cur, self.level);
+        let mut jump = false;
         let mut task = Task::none();
         match message {
-            Message::Frame(t) => now = t,
+            Message::Frame(t) => now = now.max(t),
             // Whoever is in a hurry sees no more than what's really read.
             Message::Press(..) | Message::Key(..) if self.film() => self.intro.skip = true,
             Message::Tick => {
@@ -433,6 +454,7 @@ impl App {
                 self.rescale();
                 self.size = if self.scale == was { size } else { self.window * (1.0 / self.scale) };
                 self.make_room();
+                jump = true;
             }
             Message::Hover(id) => self.over = id,
             Message::Press(id, at) => self.pressed(id, at),
@@ -485,6 +507,17 @@ impl App {
         }
         self.sync();
         self.play(now);
+        if self.over != over {
+            self.entered = self.over.map(|id| (id, now));
+        }
+        if self.ready() && self.cur != cur {
+            self.beat.profile = Some(now);
+        } else if self.ready() && self.level != level && !matches!(self.press, Some((Id::Level(_), _)) if self.changed) {
+            self.beat.level = Some(now);
+        }
+        self.motion.now.set(now);
+        self.motion.moving.set(false);
+        self.motion.still.set(jump || self.still());
         self.scene = Rc::new(self.build());
         task
     }
@@ -499,7 +532,12 @@ impl App {
 
     /// The loading screen hides everything else.
     fn film(&self) -> bool {
-        !self.ready() && !self.stuck() && !intro::still()
+        !self.ready() && !self.stuck() && !self.still()
+    }
+
+    /// No animations, because it's set here or for the whole desktop.
+    fn still(&self) -> bool {
+        !self.set.animate || intro::still()
     }
 
     /// The loading screen is still there, if only on its way out.
@@ -511,10 +549,8 @@ impl App {
         if !self.ready() && self.stuck() {
             self.intro = Intro::default();
         } else if !self.intro.done() {
+            self.intro.skip |= self.still();
             self.intro.step(now, self.load as f32 / WHOLE as f32, self.mem.is_some());
-            if self.intro.done() {
-                self.pic.film = Default::default();
-            }
         }
     }
 
@@ -600,6 +636,7 @@ impl App {
                 // The mouse now shows what was stored.
                 self.live = self.live.map(|l| (l.0, memory.lights(l.0))).filter(|l| memory.on(l.0));
                 (self.mem, self.saving, self.trouble, self.backup) = (Some(memory), false, None, true);
+                self.beat.saved = Some(self.motion.now.get());
             }
             News::Failed(why) => {
                 (self.saving, self.closing, self.reload, self.trouble) = (false, false, false, Some(why.clone()));
@@ -709,6 +746,7 @@ impl App {
     }
 
     fn say(&mut self, what: impl Into<String>) {
+        self.motion.forget("toast");
         self.toast = Some((what.into(), Instant::now()));
     }
 
@@ -787,7 +825,11 @@ impl App {
             return self.show_popup(Popup::Run(button, apps::installed()));
         }
         let runs = matches!(act, Act::Run(..));
+        let undo = self.undo.len();
         self.edit(|d, p| d.bind(p, bank, b, act));
+        if self.undo.len() != undo {
+            self.beat.bound = Some((button, self.hand, self.motion.now.get()));
+        }
         if runs { self.needs_background() } else { Task::none() }
     }
 
@@ -977,7 +1019,8 @@ impl App {
     }
 
     fn pressed(&mut self, id: Option<Id>, at: Point) {
-        self.press = None;
+        (self.press, self.hand) = (None, at);
+        self.tapped = id.map(|id| (id, at, self.motion.now.get()));
         self.capture = None;
         self.sure &= id == Some(Id::Original);
         self.finish_typing();
@@ -1042,7 +1085,7 @@ impl App {
     }
 
     fn dragged(&mut self, over: Option<Id>, at: Point) {
-        self.over = over;
+        (self.over, self.hand) = (over, at);
         let Some((id, from)) = self.press else { return };
         match id {
             Id::Act(g, i) if self.drag.is_some() || from.distance(at) > 5.0 => self.drag = Some((self.groups()[g].1[i].clone(), at)),
@@ -1176,6 +1219,7 @@ impl App {
             Id::Accent(a) => self.set.accent = a,
             Id::Ground(g) => self.set.ground = g,
             Id::Size(s) => self.set.size = SIZES[s],
+            Id::Animate => self.set.animate = !self.set.animate,
             Id::Bar(m) => {
                 self.set.bar[m as usize] = !self.set.bar[m as usize];
                 self.set.open.retain(|&o| o != m);
@@ -1470,8 +1514,9 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let sheet = |layer| canvas(Sheet { scene: self.scene.clone(), layer }).width(Fill).height(Fill).into();
         let mut all: Vec<Element<'_, Message>> = (0..LAYERS).map(sheet).collect();
+        all.insert(2, if self.film() { space().into() } else { iced::widget::shader(self.stage()).width(Fill).height(Fill).into() });
         // Over everything but its own words, which are on the last layer.
-        all.insert(LAYERS - 1, if self.plays() { iced::widget::shader(self.shot()).width(Fill).height(Fill).into() } else { space().into() });
+        all.insert(LAYERS, if self.plays() { iced::widget::shader(self.shot()).width(Fill).height(Fill).into() } else { space().into() });
         all.push(canvas(Hands { scene: self.scene.clone(), dragging: self.drag.is_some() }).width(Fill).height(Fill).into());
         // Real text fields, so the input method, selecting and pasting work in them.
         let field = |at: Option<Rectangle>, id: &'static str, hint: &'static str, value: &str, change: fn(String) -> Message, tight: bool| -> Element<'_, Message> {
