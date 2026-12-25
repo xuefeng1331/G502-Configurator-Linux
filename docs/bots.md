@@ -24,6 +24,7 @@ BOT_SCRIPT=file cargo test bots::person            # writes down what it did, to
 | DPI levels came from where they stood long ago and crossed each other | breaker | fixed |
 | In very small windows words lay on each other | breaker | fixed: everything gets smaller instead |
 | A dragged action slid over a message and their words mixed | breaker | fixed: the message leaves |
-| In a small window, words of the Lights menu and the bottom menu cross while both move | breaker | shorter: at most 56 ms instead of 76 ms or more |
+| In a small window, words of the Lights menu and the bottom menu cross while both move | breaker | fixed: the bottom menu slides over the other |
+| Profile names cross for a moment when a profile is added | breaker | fixed: each tab starts where the one before it ends |
 | After 100 changes a changed button no longer flashed | reading the code | fixed |
 | Typing in a DPI level and then clicking another could choose the wrong one | reading the code | fixed |

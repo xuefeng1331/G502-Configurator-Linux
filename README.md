@@ -1,8 +1,28 @@
 # G502 Configurator - Linux
 
-G HUB doesn't run on Linux, so I'm making my own app for one mouse: the wired Logitech G502 HERO.
+G HUB doesn't run on Linux, so I made my own app for one mouse: the wired Logitech G502 HERO.
 
-**This is still being built.** It reads and saves the mouse, but I haven't tried every part on the real one yet.
+![The app with the DPI down button chosen](docs/screenshots/buttons.png)
+
+## Install
+
+Paste this into a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xuefeng1331/G502-Configurator-Linux/main/install.sh | sh
+```
+
+Then open **G502 Configurator** from your app menu. That's all.
+
+It asks for your password once, because Linux doesn't let normal apps change a mouse's settings. Everything else goes into your home folder. Run the same line again to update.
+
+Rather not paste it? Download `g502-linux-x86_64.tar.gz` from [Releases](https://github.com/xuefeng1331/G502-Configurator-Linux/releases/latest), unpack it and run `./install.sh`. You can read [what it does](install.sh) first.
+
+To take it off again:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xuefeng1331/G502-Configurator-Linux/main/install.sh | sh -s -- --remove
+```
 
 ## What it does
 
@@ -15,38 +35,32 @@ G HUB doesn't run on Linux, so I'm making my own app for one mouse: the wired Lo
 
 Changes save by themselves. Almost everything is stored on the mouse, so it works on any computer. Games, commands, and lights that follow the screen or music need the app to keep running: turn that on in **Settings > Menus**.
 
-## Build it
+![The Lights and DPI menus open together](docs/screenshots/lights.png)
 
-You need [Rust](https://rustup.rs) (a recent version).
+## Good to know
+
+- It needs a PC with a normal 64-bit Intel or AMD processor and Linux from 2018 or later.
+- Only the wired G502 HERO (`046d:c08b`) works, not the Lightspeed or the G502 X. I tested it with firmware U127.03.10.
+- Before the first change, the app keeps what was on the mouse in `~/.local/share/g502/original-memory.bin`. **Settings > Mouse** puts it back.
+- Macro names, games and commands are in `~/.config/g502/state.json`, because the mouse has no room for them.
+- Switching profiles by game works only on Hyprland. Lights that follow the screen need `grim`, which works on Hyprland, Sway and similar desktops. Music needs `parec` (from `libpulse`), and popups need `notify-send` (from `libnotify`).
+- `g502 --demo` opens the app with a make-believe mouse, and `g502 --watch` runs only the background part.
+
+## Build it yourself
+
+You need a recent [Rust](https://rustup.rs).
 
 ```sh
 git clone https://github.com/xuefeng1331/G502-Configurator-Linux
 cd G502-Configurator-Linux
-cargo build --release
+cargo run --release
 ```
 
-The picture of the mouse belongs to Logitech, so it isn't in this repo. Without `mouse.png`, `light-logo.png` and `light-dpi.png` in `assets/mouse/` it doesn't build yet.
+If the mouse is locked, the app shows the command that lets it in.
 
-Linux doesn't let normal apps talk to the mouse, so run this once:
+The mouse in the app is a drawing made for it. To use another picture, put your own `mouse.png`, `light-logo.png` and `light-dpi.png` (1180×660, the buttons in the same places) in `assets/mouse/` and build again.
 
-```sh
-sudo cp assets/70-g502.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
-```
-
-Then start it:
-
-```sh
-./target/release/g502
-```
-
-## Good to know
-
-- Only the wired G502 HERO (`046d:c08b`) works, not the Lightspeed or the G502 X. I tested it with firmware U127.03.10.
-- Before the first change, the app keeps what was on the mouse in `~/.local/share/g502/original-memory.bin`. **Settings > Mouse** puts it back.
-- Macro names, games and commands are in `~/.config/g502/state.json`, because the mouse has no room for them.
-- Lights that follow the screen need `grim`, music needs `parec` (from `libpulse`), and popups need `notify-send` (from `libnotify`).
-- `g502 --demo` opens the app with a make-believe mouse, and `g502 --watch` runs only the background part.
+[docs/bots.md](docs/bots.md) is about the two bots that test the window.
 
 This is a fan project. It is not made by Logitech, so use it at your own risk.
 

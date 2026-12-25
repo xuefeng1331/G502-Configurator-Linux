@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 - not released
+## 0.1.0 - 2026-12-26
 
 ### Added
 - One window around a picture of the mouse. Click a button on it to change what it does, or a light to change its colour.
