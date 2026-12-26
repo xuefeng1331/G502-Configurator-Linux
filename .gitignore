@@ -1,5 +1,6 @@
 target/
 reference/
 .superpowers/
-# Logitech's product picture: never publish it
+# Logitech's product picture and logo: never publish them
 assets/mouse/*.png
+assets/mouse/*.svg

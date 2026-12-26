@@ -3,7 +3,6 @@
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem};
 
-use crate::picture::inside;
 use crate::watch::Said;
 use crate::worker::Line;
 
@@ -97,26 +96,10 @@ impl ksni::Tray for Tray {
     }
 }
 
-/// A mouse with corners, seen from above: white with a dark edge, for light and dark bars.
 fn picture(n: i32, alpha: f32) -> ksni::Icon {
-    let form = |grow: f32| [(9.0, 1.5), (15.0, 1.5), (19.0, 6.0), (20.0, 13.0), (17.5, 20.0), (14.0, 22.5), (10.0, 22.5), (4.0, 18.5), (5.5, 13.0), (4.5, 6.0)].map(|(x, y): (f32, f32)| iced::Point::new(12.0 + (x - 12.0) * grow, 12.0 + (y - 12.0) * grow));
-    let (edge, body) = (form(1.0), form(0.84));
-    let wheel = |p: iced::Point| (p.x - 12.0).abs() < 1.3 && (4.5..10.0).contains(&p.y);
-    let mut data = Vec::with_capacity((n * n * 4) as usize);
-    for i in 0..n * n {
-        // Sixteen looks at each pixel make the edges smooth.
-        let (mut some, mut white) = (0.0, 0.0);
-        for s in 0..16 {
-            let at = |v: i32, s: i32| (v as f32 + (s as f32 + 0.5) / 4.0) * 24.0 / n as f32;
-            let p = iced::Point::new(at(i % n, s % 4), at(i / n, s / 4));
-            if inside(&edge, p) {
-                some += 1.0;
-                white += f32::from(u8::from(inside(&body, p) && !wheel(p)));
-            }
-        }
-        let v = if some > 0.0 { 24.0 + 220.0 * white / some } else { 0.0 };
-        data.extend([some / 16.0 * 255.0 * alpha, v, v, v].map(|v| v as u8));
-    }
+    let all = image::load_from_memory(include_bytes!(env!("TRAY"))).expect("the picture is built in");
+    let small = all.resize_exact(n as u32, n as u32, image::imageops::FilterType::Triangle).into_rgba8();
+    let data = small.pixels().flat_map(|p| [(f32::from(p[3]) * alpha) as u8, p[0], p[1], p[2]]).collect();
     ksni::Icon { width: n, height: n, data }
 }
 
@@ -126,10 +109,9 @@ mod tests {
 
     #[test]
     fn the_icon_is_a_shape_on_nothing() {
-        let p = picture(24, 1.0);
-        let at = |x: usize, y: usize| &p.data[(y * 24 + x) * 4..][..4];
-        assert_eq!((p.data.len(), at(0, 0)), (24 * 24 * 4, &[0, 0, 0, 0][..]));
-        assert_eq!(at(12, 16), [255, 244, 244, 244]);
-        assert_eq!(at(12, 7), [255, 24, 24, 24], "the wheel");
+        let (p, paused) = (picture(24, 1.0), picture(24, 0.45));
+        let most = |i: &ksni::Icon| i.data.iter().step_by(4).copied().max().unwrap();
+        assert_eq!((p.data.len(), p.data[0], most(&p)), (24 * 24 * 4, 0, 255));
+        assert!(most(&paused) < 128, "it fades while paused");
     }
 }
