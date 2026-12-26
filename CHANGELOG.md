@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 - 2026-12-27
+
+### Changed
+- If you build the app yourself, you can give it your own tray icon. The README says where to put it.
+- That's all of it. If you installed 0.1.0, you can skip this one. Your mouse won't be offended.
+
 ## 0.1.0 - 2026-12-26
 
 ### Added

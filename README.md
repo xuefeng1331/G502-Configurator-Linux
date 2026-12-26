@@ -58,7 +58,7 @@ cargo run --release
 
 If the mouse is locked, the app shows the command that lets it in.
 
-The mouse in the app is a drawing made for it. To use another picture, put your own `mouse.png`, `light-logo.png` and `light-dpi.png` (1180×660, the buttons in the same places) in `assets/mouse/` and build again.
+The mouse in the app is a drawing made for it. To use another picture, put your own `mouse.png`, `light-logo.png` and `light-dpi.png` (1180×660, the buttons in the same places) in `assets/mouse/` and build again. A square `tray.png` in there changes the tray icon too.
 
 [docs/bots.md](docs/bots.md) is about the two bots that test the window.
 
